@@ -1,10 +1,7 @@
 
 package com.whatsapp.server;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.PrintWriter;
 import java.net.ServerSocket;
 import java.net.Socket;
 
@@ -12,32 +9,27 @@ public class Server {
 
     public static void main(String[] args) {
 
-        try {
-            ServerSocket serverSocket = new ServerSocket(5000);
+        // Un seul gestionnaire partagé par toutes les connexions.
+        ClientManager clientManager = new ClientManager();
+
+        try (ServerSocket serverSocket = new ServerSocket(5000)) {
 
             System.out.println("Serveur démarré !");
-            System.out.println("En attente d'un client...");
+            System.out.println("En attente des clients...");
 
-            Socket clientSocket = serverSocket.accept();
+            while (true) {
 
-            System.out.println("Client connecté !");
+                Socket clientSocket = serverSocket.accept();
 
-            BufferedReader input = new BufferedReader(
-                    new InputStreamReader(clientSocket.getInputStream())
-            );
+                System.out.println("Nouveau client connecté !");
 
-            PrintWriter output = new PrintWriter(
-                    clientSocket.getOutputStream(), true
-            );
+                // Transmettre le même ClientManager à chaque ClientHandler.
+                ClientHandler handler =
+                        new ClientHandler(clientSocket, clientManager);
 
-            String message = input.readLine();
-
-            System.out.println("Message reçu : " + message);
-
-            output.println("Bonjour client ! Message bien reçu.");
-
-            clientSocket.close();
-            serverSocket.close();
+                Thread thread = new Thread(handler);
+                thread.start();
+            }
 
         } catch (IOException e) {
             e.printStackTrace();

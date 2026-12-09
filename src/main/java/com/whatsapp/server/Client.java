@@ -11,26 +11,47 @@ public class Client {
 
     public static void main(String[] args) {
 
-        try {
+        try (
             Socket socket = new Socket("localhost", 5000);
 
-            System.out.println("Connexion réussie !");
-
-            PrintWriter output = new PrintWriter(
-                    socket.getOutputStream(), true
+            BufferedReader keyboard = new BufferedReader(
+                new InputStreamReader(System.in)
             );
 
             BufferedReader input = new BufferedReader(
-                    new InputStreamReader(socket.getInputStream())
+                new InputStreamReader(socket.getInputStream())
             );
 
-            output.println("Bonjour serveur !");
+            PrintWriter output = new PrintWriter(
+                socket.getOutputStream(), true
+            )
+        ) {
 
-            String response = input.readLine();
+            // Envoyer le nom de l'utilisateur au serveur.
+            System.out.print("Entre ton nom : ");
+            String username = keyboard.readLine();
 
-            System.out.println("Réponse du serveur : " + response);
+            output.println(username);
 
-            socket.close();
+            System.out.println(input.readLine());
+
+            System.out.println("Tu peux maintenant envoyer des messages.");
+            System.out.println("Tape exit pour quitter.");
+
+            String message;
+
+            while ((message = keyboard.readLine()) != null) {
+
+                if (message.equalsIgnoreCase("exit")) {
+                    break;
+                }
+
+                output.println(message);
+
+                String response = input.readLine();
+
+                System.out.println("Serveur : " + response);
+            }
 
         } catch (IOException e) {
             e.printStackTrace();
