@@ -1,1 +1,11 @@
+# Maven
 target/
+
+# Java
+*.class
+
+# IntelliJ
+.idea/
+
+# Local database
+whatsapp.db

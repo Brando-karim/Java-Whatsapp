@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/Java Whatsapp.iml" filepath="$PROJECT_DIR$/.idea/Java Whatsapp.iml" />
+      <module fileurl="file://$PROJECT_DIR$/whatsapp-desktop.iml" filepath="$PROJECT_DIR$/whatsapp-desktop.iml" />
     </modules>
   </component>
 </project>
