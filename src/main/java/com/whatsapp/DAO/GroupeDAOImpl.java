@@ -1,4 +1,4 @@
-package com.whatsapp.database;
+package com.whatsapp.DAO;
 
 import com.whatsapp.model.Groupe;
 import com.whatsapp.model.Participant;

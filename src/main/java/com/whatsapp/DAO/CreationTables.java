@@ -1,4 +1,4 @@
-package com.whatsapp.database;
+package com.whatsapp.DAO;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -9,7 +9,7 @@ public class CreationTables {
     // A appeler une seule fois au demarrage de l'application
     public static void creerTables() {
 
-        Connection c = com.whatsapp.database.DatabaseConnection.seConnecter();
+        Connection c = com.whatsapp.DAO.DatabaseConnection.seConnecter();
 
         if (c == null) {
             System.out.println("Impossible de creer les tables : pas de connexion");
@@ -62,7 +62,7 @@ public class CreationTables {
         } catch (SQLException e) {
             e.printStackTrace();
         } finally {
-            com.whatsapp.database.DatabaseConnection.seDeconnecter();
+            com.whatsapp.DAO.DatabaseConnection.seDeconnecter();
         }
     }
 }

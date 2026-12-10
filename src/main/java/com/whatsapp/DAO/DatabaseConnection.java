@@ -1,5 +1,5 @@
 
-package com.whatsapp.database;
+package com.whatsapp.DAO;
 
 import java.sql.Connection;
 import java.sql.DriverManager;

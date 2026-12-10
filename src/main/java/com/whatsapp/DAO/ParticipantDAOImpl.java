@@ -1,4 +1,4 @@
-package com.whatsapp.database;
+package com.whatsapp.DAO;
 
 import com.whatsapp.model.Participant;
 import com.whatsapp.model.StatutUtilisateur;
