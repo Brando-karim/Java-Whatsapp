@@ -60,8 +60,7 @@
 
     <build>
 
-        <!-- Source directory -->
-        <sourceDirectory>src</sourceDirectory>
+      
 
         <plugins>
 
