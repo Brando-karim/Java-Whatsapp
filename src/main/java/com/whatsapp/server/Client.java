@@ -27,15 +27,33 @@ public class Client {
             )
         ) {
 
-            // Envoyer le nom de l'utilisateur au serveur.
+            // Envoyer le username au serveur.
             System.out.print("Entre ton nom : ");
             String username = keyboard.readLine();
 
             output.println(username);
 
-            System.out.println(input.readLine());
+            // Thread indépendant pour recevoir les messages.
+            Thread receiver = new Thread(() -> {
 
-            System.out.println("Tu peux maintenant envoyer des messages.");
+                try {
+                    String response;
+
+                    while ((response = input.readLine()) != null) {
+                        System.out.println("\n" + response);
+                    }
+
+                } catch (IOException e) {
+                    System.out.println("Connexion au serveur terminée.");
+                }
+            });
+
+            receiver.setDaemon(true);
+            receiver.start();
+
+            System.out.println("Connecté !");
+            System.out.println("Pour envoyer un message privé :");
+            System.out.println("/msg Bob Salut Bob !");
             System.out.println("Tape exit pour quitter.");
 
             String message;
@@ -47,14 +65,10 @@ public class Client {
                 }
 
                 output.println(message);
-
-                String response = input.readLine();
-
-                System.out.println("Serveur : " + response);
             }
 
         } catch (IOException e) {
-            e.printStackTrace();
+            System.out.println("Erreur : " + e.getMessage());
         }
     }
 }

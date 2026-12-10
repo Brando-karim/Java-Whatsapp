@@ -13,10 +13,19 @@ public class ClientHandler implements Runnable {
     private final ClientManager clientManager;
 
     private String username;
+    private PrintWriter output;
+    private boolean registered = false;
 
     public ClientHandler(Socket socket, ClientManager clientManager) {
         this.clientSocket = socket;
         this.clientManager = clientManager;
+    }
+
+    // Envoyer un message à ce client.
+    public synchronized void sendMessage(String message) {
+        if (output != null) {
+            output.println(message);
+        }
     }
 
     @Override
@@ -26,35 +35,62 @@ public class ClientHandler implements Runnable {
             BufferedReader input = new BufferedReader(
                 new InputStreamReader(clientSocket.getInputStream())
             );
-
-            PrintWriter output = new PrintWriter(
+            PrintWriter writer = new PrintWriter(
                 clientSocket.getOutputStream(), true
             )
         ) {
 
-            System.out.println("Thread actif : "
-                    + Thread.currentThread().getName());
+            output = writer;
 
-            // Première ligne envoyée par le client : son nom.
+            // Première ligne : username.
             username = input.readLine();
 
             if (username == null || username.isBlank()) {
                 return;
             }
 
-            // Enregistrer le client dans ClientManager.
-            clientManager.addClient(username, this);
+            // Enregistrer l'utilisateur.
+            if (!clientManager.addClient(username, this)) {
+                sendMessage("ERREUR : Username déjà utilisé.");
+                return;
+            }
 
-            output.println("Bienvenue " + username + " !");
+            registered = true;
+            sendMessage("Bienvenue " + username + " !");
 
             String message;
 
-            // Continuer à recevoir les messages jusqu'à la déconnexion.
             while ((message = input.readLine()) != null) {
 
-                System.out.println(username + " : " + message);
+                // Format : /msg destinataire contenu
+                if (message.startsWith("/msg ")) {
 
-                output.println("Message reçu !");
+                    String[] parts = message.split(" ", 3);
+
+                    if (parts.length < 3) {
+                        sendMessage("UTILISATION : /msg Bob Bonjour");
+                        continue;
+                    }
+
+                    String recipient = parts[1];
+                    String content = parts[2];
+
+                    ClientHandler target =
+                            clientManager.getClient(recipient);
+
+                    if (target == null) {
+                        sendMessage("ERREUR : Utilisateur non connecté.");
+                    } else {
+                        target.sendMessage(
+                            "[Message de " + username + "] " + content
+                        );
+
+                        sendMessage("Message envoyé à " + recipient);
+                    }
+
+                } else {
+                    sendMessage("Commande inconnue.");
+                }
             }
 
         } catch (IOException e) {
@@ -63,15 +99,14 @@ public class ClientHandler implements Runnable {
 
         } finally {
 
-            // Retirer l'utilisateur lorsqu'il se déconnecte.
-            if (username != null && !username.isBlank()) {
-                clientManager.removeClient(username);
+            if (registered) {
+                clientManager.removeClient(username, this);
             }
 
             try {
                 clientSocket.close();
             } catch (IOException e) {
-                System.out.println("Erreur lors de la fermeture du socket.");
+                System.out.println("Erreur fermeture socket.");
             }
         }
     }
