@@ -76,8 +76,8 @@ class CallServerTest {
 
     @Test
     void appelAccepteRelaisPuisFin() throws Exception {
-        alice.startCall("bob", CallType.VIDEO);
-        assertEquals("incoming:alice:VIDEO", rb.next());
+        alice.startCall("bob", CallType.AUDIO);
+        assertEquals("incoming:alice:AUDIO", rb.next());
 
         bob.acceptCall();
         assertEquals("accepted", ra.next());
@@ -129,14 +129,14 @@ class CallServerTest {
     void reunionTroisParticipants() throws Exception {
         carol = connect("carol", rc);
 
-        alice.joinMeeting("salle1", CallType.VIDEO);
+        alice.joinMeeting("salle1", CallType.AUDIO);
         assertEquals("meeting:salle1:[alice]", ra.next());
 
-        bob.joinMeeting("salle1", CallType.VIDEO);
+        bob.joinMeeting("salle1", CallType.AUDIO);
         assertEquals("meeting:salle1:[alice, bob]", rb.next());
         assertEquals("joined:bob", ra.next());
 
-        carol.joinMeeting("salle1", CallType.VIDEO);
+        carol.joinMeeting("salle1", CallType.AUDIO);
         assertEquals("meeting:salle1:[alice, bob, carol]", rc.next());
         assertEquals("joined:carol", ra.next());
         assertEquals("joined:carol", rb.next());
