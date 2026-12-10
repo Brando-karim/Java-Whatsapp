@@ -1,4 +1,4 @@
-package com.whatsapp.DAO;
+package com.whatsapp.database;
 
 public interface IReunionDAO {
 }

@@ -1,8 +1,8 @@
-package com.whatsapp.Test;
+package com.whatsapp;
 
-import com.whatsapp.DAO.CreationTables;
-import com.whatsapp.DAO.DatabaseConnection;
-import com.whatsapp.DAO.UtilisateurDAOImpl;
+import com.whatsapp.database.CreationTables;
+import com.whatsapp.database.DatabaseConnection;
+import com.whatsapp.database.UtilisateurDAOImpl;
 import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
 
