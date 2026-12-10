@@ -1,4 +1,4 @@
-package com.whatsapp.Test;
+package com.whatsapp;
 
 import com.whatsapp.DAO.CreationTables;
 import com.whatsapp.DAO.DatabaseConnection;
