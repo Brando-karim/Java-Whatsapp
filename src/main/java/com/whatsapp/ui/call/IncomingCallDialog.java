@@ -1,0 +1,49 @@
+package com.whatsapp.ui.call;
+
+import com.whatsapp.call.CallType;
+import javafx.application.Platform;
+import javafx.scene.control.Alert;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.ButtonType;
+
+import java.util.Optional;
+
+/** Popup "X vous appelle" avec Accepter / Refuser. */
+public class IncomingCallDialog {
+    private final Alert alert;
+    private final ButtonType acceptButton = new ButtonType("Accepter", ButtonBar.ButtonData.OK_DONE);
+    private final ButtonType rejectButton = new ButtonType("Refuser", ButtonBar.ButtonData.CANCEL_CLOSE);
+    private volatile boolean dismissed;
+
+    public IncomingCallDialog(String caller, CallType type) {
+        alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.setTitle("Appel entrant");
+        alert.setHeaderText(caller + " vous appelle");
+        alert.setContentText(type == CallType.VIDEO ? "Appel video" : "Appel audio");
+        alert.getButtonTypes().setAll(acceptButton, rejectButton);
+    }
+
+    /** Affiche la popup. Peut etre appele depuis n'importe quel thread. */
+    public void show(Runnable onAccept, Runnable onReject) {
+        Platform.runLater(() -> {
+            if (dismissed) {
+                return;
+            }
+            Optional<ButtonType> result = alert.showAndWait();
+            if (dismissed) {
+                return;
+            }
+            if (result.isPresent() && result.get() == acceptButton) {
+                onAccept.run();
+            } else {
+                onReject.run();
+            }
+        });
+    }
+
+    /** Ferme la popup sans declencher Accepter/Refuser (ex. l'appelant a raccroche). */
+    public void dismiss() {
+        dismissed = true;
+        Platform.runLater(alert::close);
+    }
+}
