@@ -5,26 +5,38 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class ClientManager {
 
-    // Stocke les utilisateurs connectés et leur gestionnaire de connexion.
-    // Clé : nom de l'utilisateur.
-    // Valeur : son ClientHandler.
     private final ConcurrentHashMap<String, ClientHandler> clients =
             new ConcurrentHashMap<>();
 
-    // Ajouter un utilisateur à la liste des clients connectés.
-    public void addClient(String username, ClientHandler handler) {
-        clients.put(username, handler);
+    // Ajouter un utilisateur seulement si son username est disponible.
+    public boolean addClient(String username, ClientHandler handler) {
+
+        ClientHandler existing = clients.putIfAbsent(username, handler);
+
+        if (existing != null) {
+            return false;
+        }
 
         System.out.println(username + " est maintenant connecté.");
         System.out.println("Nombre d'utilisateurs connectés : "
-        + getConnectedClientsCount());
+                + getConnectedClientsCount());
+
+        return true;
     }
 
-    // Retirer un utilisateur de la liste.
-    public void removeClient(String username) {
-        clients.remove(username);
+    // Supprimer uniquement la connexion correspondante.
+    public void removeClient(String username, ClientHandler handler) {
 
-        System.out.println(username + " s'est déconnecté.");
+        if (clients.remove(username, handler)) {
+            System.out.println(username + " s'est déconnecté.");
+            System.out.println("Nombre d'utilisateurs connectés : "
+                    + getConnectedClientsCount());
+        }
+    }
+
+    // Retrouver la connexion d'un utilisateur.
+    public ClientHandler getClient(String username) {
+        return clients.get(username);
     }
 
     // Vérifier si un utilisateur est connecté.
@@ -32,7 +44,7 @@ public class ClientManager {
         return clients.containsKey(username);
     }
 
-    // Retourner le nombre d'utilisateurs connectés.
+    // Nombre d'utilisateurs connectés.
     public int getConnectedClientsCount() {
         return clients.size();
     }
