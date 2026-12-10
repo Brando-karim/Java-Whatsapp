@@ -1,6 +1,8 @@
 
 package com.whatsapp.server;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class ClientManager {
@@ -8,7 +10,7 @@ public class ClientManager {
     private final ConcurrentHashMap<String, ClientHandler> clients =
             new ConcurrentHashMap<>();
 
-    // Ajouter un utilisateur seulement si son username est disponible.
+    // Ajouter un utilisateur.
     public boolean addClient(String username, ClientHandler handler) {
 
         ClientHandler existing = clients.putIfAbsent(username, handler);
@@ -24,7 +26,7 @@ public class ClientManager {
         return true;
     }
 
-    // Supprimer uniquement la connexion correspondante.
+    // Supprimer un utilisateur.
     public void removeClient(String username, ClientHandler handler) {
 
         if (clients.remove(username, handler)) {
@@ -34,18 +36,31 @@ public class ClientManager {
         }
     }
 
-    // Retrouver la connexion d'un utilisateur.
     public ClientHandler getClient(String username) {
         return clients.get(username);
     }
 
-    // Vérifier si un utilisateur est connecté.
     public boolean isConnected(String username) {
         return clients.containsKey(username);
     }
 
-    // Nombre d'utilisateurs connectés.
     public int getConnectedClientsCount() {
         return clients.size();
+    }
+
+    // Récupérer les noms des utilisateurs connectés.
+    public List<String> getConnectedUsernames() {
+        return new ArrayList<>(clients.keySet());
+    }
+
+    // Diffuser un message à tous les clients sauf celui qui est exclu.
+    public void broadcast(String message, ClientHandler excludedClient) {
+
+        for (ClientHandler client : clients.values()) {
+
+            if (client != excludedClient) {
+                client.sendMessage(message);
+            }
+        }
     }
 }

@@ -32,13 +32,10 @@ public class ClientHandler implements Runnable {
     public void run() {
 
         try (
-            BufferedReader input = new BufferedReader(
-                new InputStreamReader(clientSocket.getInputStream())
-            );
-            PrintWriter writer = new PrintWriter(
-                clientSocket.getOutputStream(), true
-            )
-        ) {
+                BufferedReader input = new BufferedReader(
+                        new InputStreamReader(clientSocket.getInputStream()));
+                PrintWriter writer = new PrintWriter(
+                        clientSocket.getOutputStream(), true)) {
 
             output = writer;
 
@@ -57,10 +54,21 @@ public class ClientHandler implements Runnable {
 
             registered = true;
             sendMessage("Bienvenue " + username + " !");
+            clientManager.broadcast(
+                    "[INFO] " + username + " a rejoint le serveur.",
+                    this);
 
             String message;
 
             while ((message = input.readLine()) != null) {
+                // Afficher les utilisateurs connectés.
+                if (message.equalsIgnoreCase("/users")) {
+
+                    var users = clientManager.getConnectedUsernames();
+
+                    sendMessage("Utilisateurs connectés : " + users);
+
+                }
 
                 // Format : /msg destinataire contenu
                 if (message.startsWith("/msg ")) {
@@ -75,15 +83,13 @@ public class ClientHandler implements Runnable {
                     String recipient = parts[1];
                     String content = parts[2];
 
-                    ClientHandler target =
-                            clientManager.getClient(recipient);
+                    ClientHandler target = clientManager.getClient(recipient);
 
                     if (target == null) {
                         sendMessage("ERREUR : Utilisateur non connecté.");
                     } else {
                         target.sendMessage(
-                            "[Message de " + username + "] " + content
-                        );
+                                "[Message de " + username + "] " + content);
 
                         sendMessage("Message envoyé à " + recipient);
                     }
@@ -100,7 +106,12 @@ public class ClientHandler implements Runnable {
         } finally {
 
             if (registered) {
+
                 clientManager.removeClient(username, this);
+
+                clientManager.broadcast(
+                        "[INFO] " + username + " a quitté le serveur.",
+                        null);
             }
 
             try {
