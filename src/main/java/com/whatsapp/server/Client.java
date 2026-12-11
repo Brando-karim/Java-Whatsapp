@@ -27,35 +27,56 @@ public class Client {
             )
         ) {
 
-            // Envoyer le username au serveur.
+            // 1. Saisir le username.
             System.out.print("Entre ton nom : ");
             String username = keyboard.readLine();
 
+            if (username == null || username.isBlank()) {
+                System.out.println("Username invalide.");
+                return;
+            }
+
             output.println(username);
 
-            // Thread indépendant pour recevoir les messages.
+            // 2. Attendre la réponse du serveur.
+            String response = input.readLine();
+
+            if (response == null) {
+                System.out.println("Le serveur a fermé la connexion.");
+                return;
+            }
+
+            System.out.println(response);
+
+            if (response.startsWith("ERREUR")) {
+                return;
+            }
+
+            System.out.println("Connecté !");
+            System.out.println("/users : afficher les utilisateurs");
+            System.out.println("/msg Bob Salut Bob !");
+            System.out.println("exit : quitter");
+
+            // 3. Thread de réception.
             Thread receiver = new Thread(() -> {
-
                 try {
-                    String response;
+                    String message;
 
-                    while ((response = input.readLine()) != null) {
-                        System.out.println("\n" + response);
+                    while ((message = input.readLine()) != null) {
+                        System.out.println("\n" + message);
                     }
 
+                    System.out.println("\nConnexion au serveur terminée.");
+
                 } catch (IOException e) {
-                    System.out.println("Connexion au serveur terminée.");
+                    System.out.println("Connexion interrompue.");
                 }
             });
 
             receiver.setDaemon(true);
             receiver.start();
 
-            System.out.println("Connecté !");
-            System.out.println("Pour envoyer un message privé :");
-            System.out.println("/msg Bob Salut Bob !");
-            System.out.println("Tape exit pour quitter.");
-
+            // 4. Envoyer les commandes.
             String message;
 
             while ((message = keyboard.readLine()) != null) {
