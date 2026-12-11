@@ -19,6 +19,7 @@ public class ClientHandler implements Runnable {
     private final UtilisateurDAOImpl utilisateurDAO = new UtilisateurDAOImpl();
 
     private String username;
+    private int userId;
     private PrintWriter output;
     private boolean registered = false;
     private Utilisateur utilisateur;
@@ -26,6 +27,10 @@ public class ClientHandler implements Runnable {
     public ClientHandler(Socket socket, ClientManager clientManager) {
         this.clientSocket = socket;
         this.clientManager = clientManager;
+    }
+
+    public String getUsername() {
+        return username;
     }
 
     public synchronized void sendMessage(String message) {
@@ -40,7 +45,8 @@ public class ClientHandler implements Runnable {
                 BufferedReader input = new BufferedReader(
                         new InputStreamReader(clientSocket.getInputStream()));
                 PrintWriter writer = new PrintWriter(
-                        clientSocket.getOutputStream(), true)) {
+                        clientSocket.getOutputStream(), true)
+        ) {
             output = writer;
 
             // 1. Authentification
@@ -61,10 +67,12 @@ public class ClientHandler implements Runnable {
                 return;
             }
 
+            // Récupérer l'identifiant et le nom
+            userId = utilisateur.getId();
             username = utilisateur.getNom();
 
-            // 2. Vérifier si l'utilisateur est déjà connecté
-            if (!clientManager.addClient(username, this)) {
+            // 2. Vérifier si l'utilisateur est déjà connecté grâce à son ID
+            if (!clientManager.addClient(userId, this)) {
                 sendMessage("ERREUR : Utilisateur déjà connecté.");
                 return;
             }
@@ -87,30 +95,42 @@ public class ClientHandler implements Runnable {
             while ((message = input.readLine()) != null) {
 
                 if (message.equalsIgnoreCase("/users")) {
+
                     var users = clientManager.getConnectedUsernames();
                     sendMessage("Utilisateurs connectés : " + users);
 
                 } else if (message.startsWith("/msg ")) {
+
                     String[] parts = message.split(" ", 3);
 
                     if (parts.length < 3
                             || parts[1].isBlank()
                             || parts[2].isBlank()) {
-                        sendMessage("UTILISATION : /msg Bob Bonjour");
+                        sendMessage("UTILISATION : /msg ID Bonjour");
                         continue;
                     }
 
-                    String recipient = parts[1];
+                    int recipientId;
+
+                    try {
+                        recipientId = Integer.parseInt(parts[1]);
+                    } catch (NumberFormatException e) {
+                        sendMessage("ERREUR : L'ID du destinataire doit être un nombre.");
+                        continue;
+                    }
+
                     String content = parts[2];
 
-                    ClientHandler target = clientManager.getClient(recipient);
+                    ClientHandler target = clientManager.getClient(recipientId);
 
                     if (target == null) {
                         sendMessage("ERREUR : Utilisateur non connecté.");
                     } else {
                         target.sendMessage(
                                 "[Message de " + username + "] " + content);
-                        sendMessage("Message envoyé à " + recipient);
+
+                        sendMessage(
+                                "Message envoyé à l'utilisateur ID " + recipientId);
                     }
 
                 } else if (message.equalsIgnoreCase("exit")) {
@@ -128,7 +148,8 @@ public class ClientHandler implements Runnable {
 
             // 5. Déconnexion et mise à jour du statut
             if (registered) {
-                boolean removed = clientManager.removeClient(username, this);
+
+                boolean removed = clientManager.removeClient(userId, this);
 
                 if (removed) {
                     utilisateur.setStatut(StatutUtilisateur.DECONNECTE);
