@@ -7,8 +7,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class ClientManager {
 
-    private final ConcurrentHashMap<String, ClientHandler> clients =
-            new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ClientHandler> clients = new ConcurrentHashMap<>();
 
     // Ajouter un utilisateur.
     public boolean addClient(String username, ClientHandler handler) {
@@ -27,13 +26,17 @@ public class ClientManager {
     }
 
     // Supprimer un utilisateur.
-    public void removeClient(String username, ClientHandler handler) {
+    public boolean removeClient(String username, ClientHandler handler) {
 
-        if (clients.remove(username, handler)) {
+        boolean removed = clients.remove(username, handler);
+
+        if (removed) {
             System.out.println(username + " s'est déconnecté.");
             System.out.println("Nombre d'utilisateurs connectés : "
                     + getConnectedClientsCount());
         }
+
+        return removed;
     }
 
     public ClientHandler getClient(String username) {

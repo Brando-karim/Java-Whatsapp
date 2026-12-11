@@ -16,8 +16,7 @@ public class ClientHandler implements Runnable {
     private final Socket clientSocket;
     private final ClientManager clientManager;
 
-    private final UtilisateurDAOImpl utilisateurDAO =
-            new UtilisateurDAOImpl();
+    private final UtilisateurDAOImpl utilisateurDAO = new UtilisateurDAOImpl();
 
     private String username;
     private PrintWriter output;
@@ -41,8 +40,7 @@ public class ClientHandler implements Runnable {
                 BufferedReader input = new BufferedReader(
                         new InputStreamReader(clientSocket.getInputStream()));
                 PrintWriter writer = new PrintWriter(
-                        clientSocket.getOutputStream(), true)
-        ) {
+                        clientSocket.getOutputStream(), true)) {
             output = writer;
 
             // 1. Authentification
@@ -81,8 +79,7 @@ public class ClientHandler implements Runnable {
 
             clientManager.broadcast(
                     "[INFO] " + username + " a rejoint le serveur.",
-                    this
-            );
+                    this);
 
             // 4. Traiter les commandes du client
             String message;
@@ -106,15 +103,13 @@ public class ClientHandler implements Runnable {
                     String recipient = parts[1];
                     String content = parts[2];
 
-                    ClientHandler target =
-                            clientManager.getClient(recipient);
+                    ClientHandler target = clientManager.getClient(recipient);
 
                     if (target == null) {
                         sendMessage("ERREUR : Utilisateur non connecté.");
                     } else {
                         target.sendMessage(
-                                "[Message de " + username + "] " + content
-                        );
+                                "[Message de " + username + "] " + content);
                         sendMessage("Message envoyé à " + recipient);
                     }
 
@@ -133,15 +128,16 @@ public class ClientHandler implements Runnable {
 
             // 5. Déconnexion et mise à jour du statut
             if (registered) {
-                clientManager.removeClient(username, this);
+                boolean removed = clientManager.removeClient(username, this);
 
-                utilisateur.setStatut(StatutUtilisateur.DECONNECTE);
-                utilisateurDAO.modifier(utilisateur);
+                if (removed) {
+                    utilisateur.setStatut(StatutUtilisateur.DECONNECTE);
+                    utilisateurDAO.modifier(utilisateur);
 
-                clientManager.broadcast(
-                        "[INFO] " + username + " a quitté le serveur.",
-                        null
-                );
+                    clientManager.broadcast(
+                            "[INFO] " + username + " a quitté le serveur.",
+                            null);
+                }
             }
 
             try {
