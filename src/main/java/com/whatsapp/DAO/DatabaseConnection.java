@@ -7,33 +7,30 @@ import java.sql.SQLException;
 
 public class DatabaseConnection {
 
-    private static String url = "jdbc:sqlite:whatsapp.db";
-    private static Connection connexion = null;
+    private static final String URL = "jdbc:sqlite:whatsapp.db";
+
     public static Connection seConnecter() {
 
         try {
             Class.forName("org.sqlite.JDBC");
-            connexion = DriverManager.getConnection(url);
-            System.out.println("Connexion à SQLite réussie !");
-        }
-        catch (Exception e) {
-            System.out.println("Erreur de connexion : " + e.getMessage());
-        }
 
-        return connexion;
+            Connection connexion = DriverManager.getConnection(URL);
+
+            return connexion;
+
+        } catch (ClassNotFoundException | SQLException e) {
+            System.out.println("Erreur de connexion : " + e.getMessage());
+            return null;
+        }
     }
 
-    public static void seDeconnecter() {
+    public static void seDeconnecter(Connection connexion) {
 
         if (connexion != null) {
             try {
                 connexion.close();
-                connexion = null;
-
-                System.out.println("Déconnexion réussie !");
-
             } catch (SQLException e) {
-                e.printStackTrace();
+                System.out.println("Erreur de fermeture : " + e.getMessage());
             }
         }
     }
