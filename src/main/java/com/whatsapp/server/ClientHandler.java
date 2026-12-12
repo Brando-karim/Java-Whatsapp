@@ -46,10 +46,28 @@ public class ClientHandler implements Runnable {
         return username;
     }
 
-    public synchronized void sendMessage(String message) {
-        if (output != null) {
-            output.println(message);
+    public synchronized boolean sendMessage(String message) {
+
+        if (output == null || clientSocket.isClosed()) {
+            return false;
         }
+
+        output.println(message);
+
+        if (output.checkError()) {
+            System.out.println("Erreur d'envoi vers l'utilisateur ID " + userId);
+
+            try {
+                clientSocket.close();
+            } catch (IOException e) {
+                System.out.println("Erreur lors de la fermeture du socket : "
+                        + e.getMessage());
+            }
+
+            return false;
+        }
+
+        return true;
     }
 
     private int trouverOuCreerConversation(int destinataireId) {
