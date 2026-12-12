@@ -4,6 +4,16 @@ package com.whatsapp.server;
 import com.whatsapp.DAO.UtilisateurDAOImpl;
 import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
+import com.whatsapp.DAO.ConversationDAOImpl;
+import com.whatsapp.DAO.MessageDAOImpl;
+import com.whatsapp.model.Conversation;
+import com.whatsapp.model.ConversationPrivee;
+import com.whatsapp.model.MessageNormal;
+import com.whatsapp.model.Message;
+import java.util.List;
+import java.time.format.DateTimeFormatter;
+
+import java.time.LocalDateTime;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -17,6 +27,8 @@ public class ClientHandler implements Runnable {
     private final ClientManager clientManager;
 
     private final UtilisateurDAOImpl utilisateurDAO = new UtilisateurDAOImpl();
+    private final ConversationDAOImpl conversationDAO = new ConversationDAOImpl();
+    private final MessageDAOImpl messageDAO = new MessageDAOImpl();
 
     private String username;
     private int userId;
@@ -39,14 +51,74 @@ public class ClientHandler implements Runnable {
         }
     }
 
+    private int trouverOuCreerConversation(int destinataireId) {
+
+        // 1. Chercher une conversation existante
+        var conversations = conversationDAO.afficherParUtilisateur(userId);
+
+        for (Conversation conversation : conversations) {
+
+            if (conversation instanceof ConversationPrivee cp) {
+
+                int id1 = cp.getUtilisateur1().getId();
+                int id2 = cp.getUtilisateur2().getId();
+
+                if ((id1 == userId && id2 == destinataireId)
+                        || (id1 == destinataireId && id2 == userId)) {
+
+                    return cp.getId();
+                }
+            }
+        }
+
+        // 2. Si aucune conversation n'existe, récupérer le destinataire
+        Utilisateur destinataire = utilisateurDAO.rechercher(destinataireId);
+
+        if (destinataire == null) {
+            return -1;
+        }
+
+        // 3. Créer une nouvelle conversation privée
+        ConversationPrivee nouvelleConversation = new ConversationPrivee(
+                0,
+                LocalDateTime.now(),
+                utilisateur,
+                destinataire);
+
+        conversationDAO.ajouter(nouvelleConversation);
+
+        return nouvelleConversation.getId();
+    }
+
+    private int trouverConversation(int destinataireId) {
+
+        var conversations = conversationDAO.afficherParUtilisateur(userId);
+
+        for (Conversation conversation : conversations) {
+
+            if (conversation instanceof ConversationPrivee cp) {
+
+                int id1 = cp.getUtilisateur1().getId();
+                int id2 = cp.getUtilisateur2().getId();
+
+                if ((id1 == userId && id2 == destinataireId)
+                        || (id1 == destinataireId && id2 == userId)) {
+
+                    return cp.getId();
+                }
+            }
+        }
+
+        return -1;
+    }
+
     @Override
     public void run() {
         try (
                 BufferedReader input = new BufferedReader(
                         new InputStreamReader(clientSocket.getInputStream()));
                 PrintWriter writer = new PrintWriter(
-                        clientSocket.getOutputStream(), true)
-        ) {
+                        clientSocket.getOutputStream(), true)) {
             output = writer;
 
             // 1. Authentification
@@ -119,20 +191,91 @@ public class ClientHandler implements Runnable {
                         continue;
                     }
 
+                    if (recipientId == userId) {
+                        sendMessage("ERREUR : Vous ne pouvez pas vous envoyer un message.");
+                        continue;
+                    }
+
                     String content = parts[2];
 
+                    // 1. Trouver ou créer la conversation
+                    int conversationId = trouverOuCreerConversation(recipientId);
+
+                    if (conversationId == -1) {
+                        sendMessage("ERREUR : Destinataire introuvable.");
+                        continue;
+                    }
+
+                    // 2. Construire le message
+                    MessageNormal nouveauMessage = new MessageNormal(
+                            0,
+                            content,
+                            LocalDateTime.now(),
+                            utilisateur);
+
+                    // 3. Enregistrer le message
+                    boolean saved = messageDAO.ajouter(nouveauMessage, conversationId);
+
+                    if (!saved) {
+                        sendMessage("ERREUR : Impossible d'enregistrer le message.");
+                        continue;
+                    }
+
+                    // 4. Transmettre si le destinataire est connecté
                     ClientHandler target = clientManager.getClient(recipientId);
 
-                    if (target == null) {
-                        sendMessage("ERREUR : Utilisateur non connecté.");
-                    } else {
+                    if (target != null) {
                         target.sendMessage(
                                 "[Message de " + username + "] " + content);
 
-                        sendMessage(
-                                "Message envoyé à l'utilisateur ID " + recipientId);
+                        sendMessage("Message envoyé à l'utilisateur ID " + recipientId);
+                    } else {
+                        sendMessage("Message enregistré. Le destinataire est déconnecté.");
+                    }
+                } else if (message.startsWith("/history ")) {
+
+                    String[] parts = message.split(" ", 2);
+
+                    int recipientId;
+
+                    try {
+                        recipientId = Integer.parseInt(parts[1].trim());
+                    } catch (NumberFormatException e) {
+                        sendMessage("ERREUR : L'ID doit être un nombre.");
+                        continue;
                     }
 
+                    // Rechercher la conversation privée
+                    int conversationId = trouverConversation(recipientId);
+
+                    if (conversationId == -1) {
+                        sendMessage("Aucune conversation trouvée.");
+                        continue;
+                    }
+
+                    // Récupérer les messages
+                    List<Message> historique = messageDAO.afficherParConversation(conversationId);
+
+                    if (historique.isEmpty()) {
+                        sendMessage("Aucun message dans cette conversation.");
+                        continue;
+                    }
+
+                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+
+                    sendMessage("===== HISTORIQUE =====");
+
+                    for (Message m : historique) {
+
+                        String date = m.getDateEnvoi().format(formatter);
+
+                        sendMessage(
+                                "[" + date + "] "
+                                        + m.getExpediteur().getNom()
+                                        + " : " + m.getContenu());
+                    }
+
+                    sendMessage("===== FIN HISTORIQUE =====");
                 } else if (message.equalsIgnoreCase("exit")) {
                     break;
 

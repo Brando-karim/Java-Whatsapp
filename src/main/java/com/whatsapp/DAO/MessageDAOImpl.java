@@ -17,13 +17,12 @@ import java.util.List;
 
 public class MessageDAOImpl implements IMessageDAO {
 
-    private static final String SELECT_MESSAGE =
-            "SELECT m.id, m.type, m.contenu, m.cheminAudio, m.duree, m.dateEnvoi, "
-                    + "u.id AS expediteur_id, u.nom, u.email, u.motdepasse, u.statut "
-                    + "FROM message m JOIN utilisateur u ON u.id = m.expediteur_id ";
+    private static final String SELECT_MESSAGE = "SELECT m.id, m.type, m.contenu, m.cheminAudio, m.duree, m.dateEnvoi, "
+            + "u.id AS expediteur_id, u.nom, u.email, u.motdepasse, u.statut "
+            + "FROM message m JOIN utilisateur u ON u.id = m.expediteur_id ";
 
     @Override
-    public void ajouter(Message m, int conversationId) {
+    public boolean ajouter(Message m, int conversationId) {
 
         String sql = "INSERT INTO message (conversation_id, expediteur_id, type, contenu, cheminAudio, duree, dateEnvoi) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?)";
@@ -47,7 +46,7 @@ public class MessageDAOImpl implements IMessageDAO {
 
             if (con == null) {
                 System.out.println("Impossible de se connecter à SQLite.");
-                return;
+                return false;
             }
 
             try (PreparedStatement ps = con.prepareStatement(
@@ -66,13 +65,17 @@ public class MessageDAOImpl implements IMessageDAO {
                 try (ResultSet rs = ps.getGeneratedKeys()) {
                     if (rs.next()) {
                         m.setId(rs.getInt(1));
+                        return true;
                     }
+
+                    return false;
                 }
             }
 
         } catch (Exception e) {
             e.printStackTrace();
         }
+        return false;
     }
 
     @Override
@@ -83,7 +86,8 @@ public class MessageDAOImpl implements IMessageDAO {
 
         try (Connection con = DatabaseConnection.seConnecter()) {
 
-            if (con == null) return null;
+            if (con == null)
+                return null;
 
             try (PreparedStatement ps = con.prepareStatement(sql)) {
 
@@ -113,7 +117,8 @@ public class MessageDAOImpl implements IMessageDAO {
 
         try (Connection con = DatabaseConnection.seConnecter()) {
 
-            if (con == null) return result;
+            if (con == null)
+                return result;
 
             try (PreparedStatement ps = con.prepareStatement(sql)) {
 
@@ -141,7 +146,8 @@ public class MessageDAOImpl implements IMessageDAO {
 
         try (Connection con = DatabaseConnection.seConnecter()) {
 
-            if (con == null) return;
+            if (con == null)
+                return;
 
             // Supprimer d'abord les fichiers associés.
             try (PreparedStatement ps1 = con.prepareStatement(sqlFichiers)) {
@@ -170,13 +176,11 @@ public class MessageDAOImpl implements IMessageDAO {
                 rs.getString("nom"),
                 rs.getString("email"),
                 rs.getString("motdepasse"),
-                StatutUtilisateur.valueOf(rs.getString("statut"))
-        );
+                StatutUtilisateur.valueOf(rs.getString("statut")));
 
         int id = rs.getInt("id");
         String contenu = rs.getString("contenu");
-        LocalDateTime dateEnvoi =
-                LocalDateTime.parse(rs.getString("dateEnvoi"));
+        LocalDateTime dateEnvoi = LocalDateTime.parse(rs.getString("dateEnvoi"));
 
         if (rs.getString("type").equals("VOCAL")) {
 
@@ -186,15 +190,13 @@ public class MessageDAOImpl implements IMessageDAO {
                     dateEnvoi,
                     expediteur,
                     rs.getString("cheminAudio"),
-                    rs.getInt("duree")
-            );
+                    rs.getInt("duree"));
         }
 
         return new MessageNormal(
                 id,
                 contenu,
                 dateEnvoi,
-                expediteur
-        );
+                expediteur);
     }
 }
