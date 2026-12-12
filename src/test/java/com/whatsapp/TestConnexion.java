@@ -1,3 +1,4 @@
+
 package com.whatsapp;
 
 import com.whatsapp.DAO.CreationTables;
@@ -6,28 +7,52 @@ import com.whatsapp.DAO.UtilisateurDAOImpl;
 import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
 
+import java.sql.Connection;
+
 public class TestConnexion {
+
     public static void main(String[] args) {
 
-        // 1. Test de la connexion
-        if (DatabaseConnection.seConnecter() != null) {
+        // 1. Tester la connexion à la base
+        try (Connection connexion = DatabaseConnection.seConnecter()) {
+            if (connexion == null) {
+                System.out.println("Connexion ECHOUEE");
+                return;
+            }
+
             System.out.println("Connexion OK");
-        } else {
-            System.out.println("Connexion ECHOUEE");
+
+        } catch (Exception e) {
+            e.printStackTrace();
             return;
         }
-        DatabaseConnection.seDeconnecter();
 
-        // 2. Creation des tables
+        // 2. Créer les tables
         CreationTables.creerTables();
 
-        // 3. Ajouter puis relire un utilisateur
+        // 3. Rechercher Alice avant de l'ajouter
         UtilisateurDAOImpl dao = new UtilisateurDAOImpl();
-        Utilisateur u = new Utilisateur(0, "Alice", "alice@mail.com", "1234", StatutUtilisateur.DECONNECTE);
-        dao.ajouter(u);
-        System.out.println("Id donne par la base : " + u.getId());
 
         Utilisateur relu = dao.rechercherParEmail("alice@mail.com");
-        System.out.println("Relu : " + relu.getNom() + " / " + relu.getEmail());
+
+        // 4. Ajouter Alice uniquement si elle n'existe pas
+        if (relu == null) {
+            Utilisateur u = new Utilisateur(
+                    0,
+                    "Alice",
+                    "alice@mail.com",
+                    "1234",
+                    StatutUtilisateur.DECONNECTE);
+
+            dao.ajouter(u);
+            relu = dao.rechercherParEmail("alice@mail.com");
+        }
+
+        if (relu != null) {
+            System.out.println("Utilisateur trouvé : "
+                    + relu.getNom() + " / " + relu.getEmail());
+        } else {
+            System.out.println("Utilisateur introuvable.");
+        }
     }
 }
