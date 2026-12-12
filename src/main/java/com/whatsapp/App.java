@@ -5,6 +5,7 @@ import javafx.application.Application;
 import javafx.scene.Scene;
 import javafx.scene.control.Label;
 import javafx.stage.Stage;
+import com.whatsapp.DAO.CreationTables;
 
 public class App extends Application {
 
@@ -21,6 +22,8 @@ public class App extends Application {
     }
 
     public static void main(String[] args) {
+        // Créer les tables si elles n'existent pas
+        CreationTables.creerTables();
         launch(args);
     }
 }

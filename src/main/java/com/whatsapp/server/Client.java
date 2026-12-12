@@ -12,63 +12,119 @@ public class Client {
     public static void main(String[] args) {
 
         try (
-            Socket socket = new Socket("localhost", 5000);
+                Socket socket = new Socket("localhost", 5000);
 
-            BufferedReader keyboard = new BufferedReader(
-                new InputStreamReader(System.in)
-            );
+                BufferedReader keyboard = new BufferedReader(
+                        new InputStreamReader(System.in));
 
-            BufferedReader input = new BufferedReader(
-                new InputStreamReader(socket.getInputStream())
-            );
+                BufferedReader input = new BufferedReader(
+                        new InputStreamReader(socket.getInputStream()));
 
-            PrintWriter output = new PrintWriter(
-                socket.getOutputStream(), true
-            )
+                PrintWriter output = new PrintWriter(
+                        socket.getOutputStream(), true)
         ) {
 
-            // Envoyer le username au serveur.
-            System.out.print("Entre ton nom : ");
-            String username = keyboard.readLine();
+            // =================================
+            // 1. AUTHENTIFICATION
+            // =================================
 
-            output.println(username);
+            System.out.print("Entre ton email : ");
+            String email = keyboard.readLine();
 
-            // Thread indépendant pour recevoir les messages.
+            System.out.print("Entre ton mot de passe : ");
+            String password = keyboard.readLine();
+
+            if (email == null || password == null
+                    || email.isBlank() || password.isBlank()) {
+
+                System.out.println("Email ou mot de passe invalide.");
+                return;
+            }
+
+            // Envoyer les identifiants au serveur.
+            output.println(email);
+            output.println(password);
+
+            // Attendre la réponse du serveur.
+            String response = input.readLine();
+
+            if (response == null) {
+
+                System.out.println(
+                        "Le serveur a fermé la connexion."
+                );
+
+                return;
+            }
+
+            System.out.println(response);
+
+            // Arrêter si l'authentification échoue.
+            if (response.startsWith("ERREUR")) {
+                return;
+            }
+
+            System.out.println("Connexion réussie !");
+
+            // =================================
+            // 2. COMMANDES DISPONIBLES
+            // =================================
+
+            System.out.println("\nCommandes disponibles :");
+            System.out.println("/users : afficher les utilisateurs connectés");
+            System.out.println("/msg Bob Bonjour Bob : envoyer un message privé");
+            System.out.println("exit : quitter");
+
+            // =================================
+            // 3. THREAD DE RECEPTION
+            // =================================
+
             Thread receiver = new Thread(() -> {
 
                 try {
-                    String response;
 
-                    while ((response = input.readLine()) != null) {
-                        System.out.println("\n" + response);
+                    String message;
+
+                    while ((message = input.readLine()) != null) {
+
+                        System.out.println("\n" + message);
                     }
 
+                    System.out.println(
+                            "\nConnexion au serveur terminée."
+                    );
+
                 } catch (IOException e) {
-                    System.out.println("Connexion au serveur terminée.");
+
+                    System.out.println(
+                            "Connexion interrompue."
+                    );
                 }
             });
 
             receiver.setDaemon(true);
             receiver.start();
 
-            System.out.println("Connecté !");
-            System.out.println("Pour envoyer un message privé :");
-            System.out.println("/msg Bob Salut Bob !");
-            System.out.println("Tape exit pour quitter.");
+            // =================================
+            // 4. ENVOI DES COMMANDES
+            // =================================
 
             String message;
 
             while ((message = keyboard.readLine()) != null) {
 
+                output.println(message);
+
                 if (message.equalsIgnoreCase("exit")) {
                     break;
                 }
-
-                output.println(message);
             }
 
         } catch (IOException e) {
-            System.out.println("Erreur : " + e.getMessage());
+
+            System.out.println(
+                    "Erreur : " + e.getMessage()
+            );
         }
     }
 }

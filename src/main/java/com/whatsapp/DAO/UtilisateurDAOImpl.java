@@ -1,3 +1,4 @@
+
 package com.whatsapp.DAO;
 
 import com.whatsapp.model.StatutUtilisateur;
@@ -12,124 +13,170 @@ import java.util.List;
 
 public class UtilisateurDAOImpl implements IUtilisateurDAO {
 
-        @Override
-        public void ajouter(Utilisateur u) {
-                String sql = "INSERT INTO utilisateur (nom, email, motdepasse, statut) VALUES (?, ?, ?, ?)";
-                Connection con = DatabaseConnection.seConnecter();
-                try {
-                        PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
-                        ps.setString(1, u.getNom());
-                        ps.setString(2, u.getEmail());
-                        ps.setString(3, u.getMotdepasse());
-                        ps.setString(4, u.getStatut().name());
-                        ps.executeUpdate();
+    @Override
+    public void ajouter(Utilisateur u) {
+        String sql = "INSERT INTO utilisateur (nom, email, motdepasse, statut) VALUES (?, ?, ?, ?)";
 
-                        // on recupere l'id donne par la base
-                        ResultSet rs = ps.getGeneratedKeys();
-                        if (rs.next()) {
-                                u.setId(rs.getInt(1));
-                        }
-                } catch (Exception e) {
-                        e.printStackTrace();
+        try (Connection con = DatabaseConnection.seConnecter()) {
+
+            if (con == null) {
+                System.out.println("Impossible de se connecter à SQLite.");
+                return;
+            }
+
+            try (PreparedStatement ps = con.prepareStatement(
+                    sql, Statement.RETURN_GENERATED_KEYS)) {
+
+                ps.setString(1, u.getNom());
+                ps.setString(2, u.getEmail());
+                ps.setString(3, u.getMotdepasse());
+                ps.setString(4, u.getStatut().name());
+
+                ps.executeUpdate();
+
+                try (ResultSet rs = ps.getGeneratedKeys()) {
+                    if (rs.next()) {
+                        u.setId(rs.getInt(1));
+                    }
                 }
-                DatabaseConnection.seDeconnecter();
-        }
+            }
 
-        @Override
-        public Utilisateur rechercher(int id) {
-                String sql = "SELECT id, nom, email, motdepasse, statut FROM utilisateur WHERE id = ?";
-                Utilisateur u = null;
-                Connection con = DatabaseConnection.seConnecter();
-                try {
-                        PreparedStatement ps = con.prepareStatement(sql);
-                        ps.setInt(1, id);
-                        ResultSet rs = ps.executeQuery();
-                        if (rs.next()) {
-                                u = creerUtilisateur(rs);
-                        }
-                } catch (Exception e) {
-                        e.printStackTrace();
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public Utilisateur rechercher(int id) {
+        String sql = "SELECT id, nom, email, motdepasse, statut FROM utilisateur WHERE id = ?";
+        Utilisateur u = null;
+
+        try (Connection con = DatabaseConnection.seConnecter()) {
+
+            if (con == null) return null;
+
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+                ps.setInt(1, id);
+
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        u = creerUtilisateur(rs);
+                    }
                 }
-                DatabaseConnection.seDeconnecter();
-                return u;
+            }
+
+        } catch (Exception e) {
+            e.printStackTrace();
         }
 
-        @Override
-        public List<Utilisateur> afficher() {
-                String sql = "SELECT id, nom, email, motdepasse, statut FROM utilisateur";
-                List<Utilisateur> result = new ArrayList<>();
-                Connection con = DatabaseConnection.seConnecter();
-                try {
-                        PreparedStatement ps = con.prepareStatement(sql);
-                        ResultSet rs = ps.executeQuery();
-                        while (rs.next()) {
-                                result.add(creerUtilisateur(rs));
-                        }
-                } catch (Exception e) {
-                        e.printStackTrace();
+        return u;
+    }
+
+    @Override
+    public List<Utilisateur> afficher() {
+        String sql = "SELECT id, nom, email, motdepasse, statut FROM utilisateur";
+        List<Utilisateur> result = new ArrayList<>();
+
+        try (Connection con = DatabaseConnection.seConnecter()) {
+
+            if (con == null) return result;
+
+            try (PreparedStatement ps = con.prepareStatement(sql);
+                 ResultSet rs = ps.executeQuery()) {
+
+                while (rs.next()) {
+                    result.add(creerUtilisateur(rs));
                 }
-                DatabaseConnection.seDeconnecter();
-                return result;
+            }
+
+        } catch (Exception e) {
+            e.printStackTrace();
         }
 
-        @Override
-        public void modifier(Utilisateur u) {
-                String sql = "UPDATE utilisateur SET nom = ?, email = ?, motdepasse = ?, statut = ? WHERE id = ?";
-                Connection con = DatabaseConnection.seConnecter();
-                try {
-                        PreparedStatement ps = con.prepareStatement(sql);
-                        ps.setString(1, u.getNom());
-                        ps.setString(2, u.getEmail());
-                        ps.setString(3, u.getMotdepasse());
-                        ps.setString(4, u.getStatut().name());
-                        ps.setInt(5, u.getId());
-                        ps.executeUpdate();
-                } catch (Exception e) {
-                        e.printStackTrace();
+        return result;
+    }
+
+    @Override
+    public void modifier(Utilisateur u) {
+        String sql = "UPDATE utilisateur SET nom = ?, email = ?, motdepasse = ?, statut = ? WHERE id = ?";
+
+        try (Connection con = DatabaseConnection.seConnecter()) {
+
+            if (con == null) return;
+
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+                ps.setString(1, u.getNom());
+                ps.setString(2, u.getEmail());
+                ps.setString(3, u.getMotdepasse());
+                ps.setString(4, u.getStatut().name());
+                ps.setInt(5, u.getId());
+
+                ps.executeUpdate();
+            }
+
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public void supprimer(int id) {
+        String sql = "DELETE FROM utilisateur WHERE id = ?";
+
+        try (Connection con = DatabaseConnection.seConnecter()) {
+
+            if (con == null) return;
+
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+                ps.setInt(1, id);
+                ps.executeUpdate();
+            }
+
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public Utilisateur rechercherParEmail(String email) {
+        String sql = "SELECT id, nom, email, motdepasse, statut FROM utilisateur WHERE email = ?";
+        Utilisateur u = null;
+
+        try (Connection con = DatabaseConnection.seConnecter()) {
+
+            if (con == null) return null;
+
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+                ps.setString(1, email);
+
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        u = creerUtilisateur(rs);
+                    }
                 }
-                DatabaseConnection.seDeconnecter();
+            }
+
+        } catch (Exception e) {
+            e.printStackTrace();
         }
 
-        @Override
-        public void supprimer(int id) {
-                String sql = "DELETE FROM utilisateur WHERE id = ?";
-                Connection con = DatabaseConnection.seConnecter();
-                try {
-                        PreparedStatement ps = con.prepareStatement(sql);
-                        ps.setInt(1, id);
-                        ps.executeUpdate();
-                } catch (Exception e) {
-                        e.printStackTrace();
-                }
-                DatabaseConnection.seDeconnecter();
-        }
+        return u;
+    }
 
-        @Override
-        public Utilisateur rechercherParEmail(String email) {
-                String sql = "SELECT id, nom, email, motdepasse, statut FROM utilisateur WHERE email = ?";
-                Utilisateur u = null;
-                Connection con = DatabaseConnection.seConnecter();
-                try {
-                        PreparedStatement ps = con.prepareStatement(sql);
-                        ps.setString(1, email);
-                        ResultSet rs = ps.executeQuery();
-                        if (rs.next()) {
-                                u = creerUtilisateur(rs);
-                        }
-                } catch (Exception e) {
-                        e.printStackTrace();
-                }
-                DatabaseConnection.seDeconnecter();
-                return u;
-        }
+    // Transforme une ligne de la table en objet Utilisateur.
+    private Utilisateur creerUtilisateur(ResultSet rs) throws Exception {
+        int id = rs.getInt("id");
+        String nom = rs.getString("nom");
+        String email = rs.getString("email");
+        String motdepasse = rs.getString("motdepasse");
+        String statut = rs.getString("statut");
 
-        // transforme une ligne de la table en objet Utilisateur
-        private Utilisateur creerUtilisateur(ResultSet rs) throws Exception {
-                int id = rs.getInt("id");
-                String nom = rs.getString("nom");
-                String email = rs.getString("email");
-                String motdepasse = rs.getString("motdepasse");
-                String statut = rs.getString("statut");
-                return new Utilisateur(id, nom, email, motdepasse, StatutUtilisateur.valueOf(statut));
-        }
+        return new Utilisateur(
+                id,
+                nom,
+                email,
+                motdepasse,
+                StatutUtilisateur.valueOf(statut)
+        );
+    }
 }

@@ -1,51 +1,78 @@
 
 package com.whatsapp.server;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class ClientManager {
 
-    private final ConcurrentHashMap<String, ClientHandler> clients =
-            new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, ClientHandler> clients = new ConcurrentHashMap<>();
 
-    // Ajouter un utilisateur seulement si son username est disponible.
-    public boolean addClient(String username, ClientHandler handler) {
+    // Ajouter un utilisateur avec son ID SQLite.
+    public boolean addClient(int userId, ClientHandler handler) {
 
-        ClientHandler existing = clients.putIfAbsent(username, handler);
+        ClientHandler existing = clients.putIfAbsent(userId, handler);
 
         if (existing != null) {
             return false;
         }
 
-        System.out.println(username + " est maintenant connecté.");
+        System.out.println("Utilisateur ID " + userId + " connecté.");
         System.out.println("Nombre d'utilisateurs connectés : "
                 + getConnectedClientsCount());
 
         return true;
     }
 
-    // Supprimer uniquement la connexion correspondante.
-    public void removeClient(String username, ClientHandler handler) {
+    // Supprimer un utilisateur.
+    public boolean removeClient(int userId, ClientHandler handler) {
 
-        if (clients.remove(username, handler)) {
-            System.out.println(username + " s'est déconnecté.");
+        boolean removed = clients.remove(userId, handler);
+
+        if (removed) {
+            System.out.println("Utilisateur ID " + userId + " déconnecté.");
             System.out.println("Nombre d'utilisateurs connectés : "
                     + getConnectedClientsCount());
         }
+
+        return removed;
     }
 
-    // Retrouver la connexion d'un utilisateur.
-    public ClientHandler getClient(String username) {
-        return clients.get(username);
+    // Récupérer un client par son ID.
+    public ClientHandler getClient(int userId) {
+        return clients.get(userId);
     }
 
-    // Vérifier si un utilisateur est connecté.
-    public boolean isConnected(String username) {
-        return clients.containsKey(username);
+    public boolean isConnected(int userId) {
+        return clients.containsKey(userId);
     }
 
-    // Nombre d'utilisateurs connectés.
     public int getConnectedClientsCount() {
         return clients.size();
+    }
+
+    // Récupérer les noms des utilisateurs connectés.
+
+    public List<String> getConnectedUsernames() {
+        List<String> users = new ArrayList<>();
+
+        for (var entry : clients.entrySet()) {
+            users.add("ID: " + entry.getKey()
+                    + " - " + entry.getValue().getUsername());
+        }
+
+        return users;
+    }
+
+    // Diffuser un message à tous les clients sauf celui qui est exclu.
+    public void broadcast(String message, ClientHandler excludedClient) {
+
+        for (ClientHandler client : clients.values()) {
+
+            if (client != excludedClient) {
+                client.sendMessage(message);
+            }
+        }
     }
 }
