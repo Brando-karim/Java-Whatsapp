@@ -139,6 +139,70 @@ public class MessageDAOImpl implements IMessageDAO {
     }
 
     @Override
+    public List<Message> afficherMessagesNonLus(int utilisateurId) {
+
+        String sql = SELECT_MESSAGE
+                + "JOIN participant p ON p.conversation_id = m.conversation_id "
+                + "WHERE p.utilisateur_id = ? "
+                + "AND m.expediteur_id <> ? "
+                + "AND m.lu = 0 "
+                + "ORDER BY m.dateEnvoi, m.id";
+
+        List<Message> result = new ArrayList<>();
+
+        try (Connection con = DatabaseConnection.seConnecter()) {
+
+            if (con == null)
+                return result;
+
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+
+                ps.setInt(1, utilisateurId);
+                ps.setInt(2, utilisateurId);
+
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        result.add(creerMessage(rs));
+                    }
+                }
+            }
+
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+
+        return result;
+    }
+
+    @Override
+    public void marquerCommeLus(int conversationId, int utilisateurId) {
+
+        String sql = "UPDATE message SET lu = 1 "
+                + "WHERE conversation_id = ? "
+                + "AND expediteur_id <> ? "
+                + "AND lu = 0";
+
+        try (Connection con = DatabaseConnection.seConnecter()) {
+
+            if (con == null)
+                return;
+
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+
+                ps.setInt(1, conversationId);
+                ps.setInt(2, utilisateurId);
+
+                int lignes = ps.executeUpdate();
+
+                System.out.println(lignes + " message(s) marqué(s) comme lu(s).");
+            }
+
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
     public void supprimer(int id) {
 
         String sqlFichiers = "DELETE FROM fichier WHERE message_id = ?";

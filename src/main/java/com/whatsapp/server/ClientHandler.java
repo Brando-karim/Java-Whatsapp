@@ -2,18 +2,19 @@
 package com.whatsapp.server;
 
 import com.whatsapp.DAO.UtilisateurDAOImpl;
-import com.whatsapp.model.StatutUtilisateur;
-import com.whatsapp.model.Utilisateur;
 import com.whatsapp.DAO.ConversationDAOImpl;
 import com.whatsapp.DAO.MessageDAOImpl;
+
+import com.whatsapp.model.StatutUtilisateur;
+import com.whatsapp.model.Utilisateur;
 import com.whatsapp.model.Conversation;
 import com.whatsapp.model.ConversationPrivee;
-import com.whatsapp.model.MessageNormal;
 import com.whatsapp.model.Message;
-import java.util.List;
-import java.time.format.DateTimeFormatter;
+import com.whatsapp.model.MessageNormal;
 
+import java.util.List;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -53,7 +54,6 @@ public class ClientHandler implements Runnable {
 
     private int trouverOuCreerConversation(int destinataireId) {
 
-        // 1. Chercher une conversation existante
         var conversations = conversationDAO.afficherParUtilisateur(userId);
 
         for (Conversation conversation : conversations) {
@@ -65,20 +65,17 @@ public class ClientHandler implements Runnable {
 
                 if ((id1 == userId && id2 == destinataireId)
                         || (id1 == destinataireId && id2 == userId)) {
-
                     return cp.getId();
                 }
             }
         }
 
-        // 2. Si aucune conversation n'existe, récupérer le destinataire
         Utilisateur destinataire = utilisateurDAO.rechercher(destinataireId);
 
         if (destinataire == null) {
             return -1;
         }
 
-        // 3. Créer une nouvelle conversation privée
         ConversationPrivee nouvelleConversation = new ConversationPrivee(
                 0,
                 LocalDateTime.now(),
@@ -103,7 +100,6 @@ public class ClientHandler implements Runnable {
 
                 if ((id1 == userId && id2 == destinataireId)
                         || (id1 == destinataireId && id2 == userId)) {
-
                     return cp.getId();
                 }
             }
@@ -114,11 +110,14 @@ public class ClientHandler implements Runnable {
 
     @Override
     public void run() {
+
         try (
                 BufferedReader input = new BufferedReader(
                         new InputStreamReader(clientSocket.getInputStream()));
+
                 PrintWriter writer = new PrintWriter(
                         clientSocket.getOutputStream(), true)) {
+
             output = writer;
 
             // 1. Authentification
@@ -139,11 +138,10 @@ public class ClientHandler implements Runnable {
                 return;
             }
 
-            // Récupérer l'identifiant et le nom
             userId = utilisateur.getId();
             username = utilisateur.getNom();
 
-            // 2. Vérifier si l'utilisateur est déjà connecté grâce à son ID
+            // 2. Vérifier si l'utilisateur est déjà connecté
             if (!clientManager.addClient(userId, this)) {
                 sendMessage("ERREUR : Utilisateur déjà connecté.");
                 return;
@@ -151,7 +149,7 @@ public class ClientHandler implements Runnable {
 
             registered = true;
 
-            // 3. Mettre à jour le statut dans la base
+            // 3. Mettre à jour le statut
             utilisateur.setStatut(StatutUtilisateur.CONNECTE);
             utilisateurDAO.modifier(utilisateur);
 
@@ -161,17 +159,21 @@ public class ClientHandler implements Runnable {
                     "[INFO] " + username + " a rejoint le serveur.",
                     this);
 
-            // 4. Traiter les commandes du client
+            // 4. Traiter les commandes
             String message;
 
             while ((message = input.readLine()) != null) {
 
+                // Utilisateurs connectés
                 if (message.equalsIgnoreCase("/users")) {
 
                     var users = clientManager.getConnectedUsernames();
                     sendMessage("Utilisateurs connectés : " + users);
 
-                } else if (message.startsWith("/msg ")) {
+                }
+
+                // Envoyer un message privé
+                else if (message.startsWith("/msg ")) {
 
                     String[] parts = message.split(" ", 3);
 
@@ -198,7 +200,7 @@ public class ClientHandler implements Runnable {
 
                     String content = parts[2];
 
-                    // 1. Trouver ou créer la conversation
+                    // Trouver ou créer la conversation
                     int conversationId = trouverOuCreerConversation(recipientId);
 
                     if (conversationId == -1) {
@@ -206,35 +208,76 @@ public class ClientHandler implements Runnable {
                         continue;
                     }
 
-                    // 2. Construire le message
+                    // Construire le message
                     MessageNormal nouveauMessage = new MessageNormal(
                             0,
                             content,
                             LocalDateTime.now(),
                             utilisateur);
 
-                    // 3. Enregistrer le message
-                    boolean saved = messageDAO.ajouter(nouveauMessage, conversationId);
+                    // Enregistrer le message
+                    boolean saved = messageDAO.ajouter(
+                            nouveauMessage,
+                            conversationId);
 
                     if (!saved) {
                         sendMessage("ERREUR : Impossible d'enregistrer le message.");
                         continue;
                     }
 
-                    // 4. Transmettre si le destinataire est connecté
+                    // Transmettre si le destinataire est connecté
                     ClientHandler target = clientManager.getClient(recipientId);
 
                     if (target != null) {
+
                         target.sendMessage(
                                 "[Message de " + username + "] " + content);
 
                         sendMessage("Message envoyé à l'utilisateur ID " + recipientId);
+
                     } else {
                         sendMessage("Message enregistré. Le destinataire est déconnecté.");
                     }
-                } else if (message.startsWith("/history ")) {
+
+                }
+
+                // Afficher les messages non lus
+                else if (message.equalsIgnoreCase("/unread")) {
+
+                    List<Message> messagesNonLus = messageDAO.afficherMessagesNonLus(userId);
+
+                    if (messagesNonLus.isEmpty()) {
+                        sendMessage("Vous n'avez aucun message non lu.");
+                        continue;
+                    }
+
+                    sendMessage("===== MESSAGES NON LUS =====");
+
+                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+
+                    for (Message m : messagesNonLus) {
+
+                        String date = m.getDateEnvoi().format(formatter);
+
+                        sendMessage(
+                                "[" + date + "] "
+                                        + m.getExpediteur().getNom()
+                                        + " : " + m.getContenu());
+                    }
+
+                    sendMessage("===== FIN DES MESSAGES NON LUS =====");
+
+                }
+
+                // Afficher l'historique d'une conversation
+                else if (message.startsWith("/history ")) {
 
                     String[] parts = message.split(" ", 2);
+
+                    if (parts.length < 2 || parts[1].isBlank()) {
+                        sendMessage("UTILISATION : /history ID");
+                        continue;
+                    }
 
                     int recipientId;
 
@@ -275,16 +318,25 @@ public class ClientHandler implements Runnable {
                                         + " : " + m.getContenu());
                     }
 
-                    sendMessage("===== FIN HISTORIQUE =====");
-                } else if (message.equalsIgnoreCase("exit")) {
-                    break;
+                    // Marquer les messages reçus comme lus
+                    messageDAO.marquerCommeLus(conversationId, userId);
 
-                } else {
+                    sendMessage("===== FIN HISTORIQUE =====");
+
+                }
+
+                // Déconnexion
+                else if (message.equalsIgnoreCase("exit")) {
+                    break;
+                }
+
+                else {
                     sendMessage("Commande inconnue.");
                 }
             }
 
         } catch (IOException e) {
+
             System.out.println("Erreur client : " + e.getMessage());
 
         } finally {
@@ -295,6 +347,7 @@ public class ClientHandler implements Runnable {
                 boolean removed = clientManager.removeClient(userId, this);
 
                 if (removed) {
+
                     utilisateur.setStatut(StatutUtilisateur.DECONNECTE);
                     utilisateurDAO.modifier(utilisateur);
 
