@@ -1,0 +1,83 @@
+.root {
+    -fx-font-family: "Segoe UI", Arial, sans-serif;
+}
+
+/* ---------- Login ---------- */
+.login-root {
+    -fx-background-color: white;
+}
+
+.login-title {
+    -fx-font-size: 28px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #128C7E;
+}
+
+.primary-button {
+    -fx-background-color: #25D366;
+    -fx-text-fill: white;
+    -fx-font-weight: bold;
+    -fx-background-radius: 8;
+    -fx-cursor: hand;
+}
+
+.primary-button:hover {
+    -fx-background-color: #1EBE5B;
+}
+
+.primary-button:disabled {
+    -fx-opacity: 0.5;
+}
+
+.error-label {
+    -fx-text-fill: #D32F2F;
+}
+
+/* ---------- Main window ---------- */
+.left-header {
+    -fx-background-color: #128C7E;
+    -fx-alignment: center-left;
+}
+
+.me-label {
+    -fx-text-fill: white;
+    -fx-font-weight: bold;
+}
+
+.chat-header {
+    -fx-background-color: #128C7E;
+    -fx-padding: 12;
+}
+
+.chat-header .label {
+    -fx-text-fill: white;
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+}
+
+.chat-scroll {
+    -fx-background: #ECE5DD;
+    -fx-background-color: #ECE5DD;
+}
+
+.messages-box {
+    -fx-background-color: #ECE5DD;
+}
+
+/* ---------- Message bubbles ---------- */
+.bubble-mine {
+    -fx-background-color: #DCF8C6;
+    -fx-background-radius: 10;
+    -fx-padding: 6 10 4 10;
+}
+
+.bubble-other {
+    -fx-background-color: white;
+    -fx-background-radius: 10;
+    -fx-padding: 6 10 4 10;
+}
+
+.bubble-time {
+    -fx-font-size: 10px;
+    -fx-text-fill: #667781;
+}
