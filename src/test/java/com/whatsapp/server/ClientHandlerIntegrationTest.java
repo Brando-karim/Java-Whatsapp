@@ -1,0 +1,319 @@
+package com.whatsapp.server;
+
+import com.whatsapp.DAO.CreationTables;
+import com.whatsapp.DAO.DatabaseConnection;
+import com.whatsapp.DAO.MessageDAOImpl;
+import com.whatsapp.DAO.UtilisateurDAOImpl;
+import com.whatsapp.model.MessageDeliveryStatus;
+import com.whatsapp.model.StatutUtilisateur;
+import com.whatsapp.model.Utilisateur;
+import com.whatsapp.ui.core.ChatMessage;
+import com.whatsapp.ui.core.ContactItem;
+import com.whatsapp.ui.core.SocketChatBackend;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
+class ClientHandlerIntegrationTest {
+
+    @TempDir
+    Path tempDir;
+
+    private final List<SocketChatBackend> backends = new CopyOnWriteArrayList<>();
+    private String previousDatabasePath;
+    private ServerSocket serverSocket;
+    private ExecutorService handlers;
+    private Thread acceptThread;
+    private ClientManager clientManager;
+    private Utilisateur alice;
+    private Utilisateur bob;
+    private int port;
+
+    @BeforeEach
+    void startIsolatedServer() throws Exception {
+        previousDatabasePath = System.getProperty("whatsapp.database.path");
+        System.setProperty(
+                "whatsapp.database.path",
+                tempDir.resolve("integration.db").toString());
+        CreationTables.creerTablesOuLever();
+
+        UtilisateurDAOImpl users = new UtilisateurDAOImpl();
+        alice = new Utilisateur(
+                0, "Alice", "alice@example.test", "alice-test-secret",
+                StatutUtilisateur.DECONNECTE);
+        bob = new Utilisateur(
+                0, "Bob", "bob@example.test", "bob-test-secret",
+                StatutUtilisateur.DECONNECTE);
+        users.ajouter(alice);
+        users.ajouter(bob);
+        assertTrue(alice.getId() > 0);
+        assertTrue(bob.getId() > 0);
+
+        serverSocket = new ServerSocket(0);
+        port = serverSocket.getLocalPort();
+        clientManager = new ClientManager();
+        handlers = Executors.newCachedThreadPool();
+        acceptThread = new Thread(() -> {
+            while (!serverSocket.isClosed()) {
+                try {
+                    Socket socket = serverSocket.accept();
+                    handlers.execute(new ClientHandler(socket, clientManager));
+                } catch (IOException e) {
+                    if (!serverSocket.isClosed()) {
+                        throw new RuntimeException(e);
+                    }
+                }
+            }
+        }, "test-chat-acceptor");
+        acceptThread.setDaemon(true);
+        acceptThread.start();
+    }
+
+    @AfterEach
+    void stopIsolatedServer() throws Exception {
+        for (SocketChatBackend backend : backends) {
+            backend.close();
+        }
+        if (serverSocket != null) {
+            serverSocket.close();
+        }
+        if (handlers != null) {
+            handlers.shutdownNow();
+            handlers.awaitTermination(2, TimeUnit.SECONDS);
+        }
+        if (previousDatabasePath == null) {
+            System.clearProperty("whatsapp.database.path");
+        } else {
+            System.setProperty("whatsapp.database.path", previousDatabasePath);
+        }
+    }
+
+    @Test
+    void twoUsersExchangeMessagesAndReadPersistedOfflineHistory() throws Exception {
+        SocketChatBackend aliceBackend = login(alice);
+        SocketChatBackend bobBackend = login(bob);
+        BlockingQueue<ChatMessage> aliceIncoming = new LinkedBlockingQueue<>();
+        BlockingQueue<ChatMessage> bobIncoming = new LinkedBlockingQueue<>();
+        aliceBackend.setOnMessageReceived(aliceIncoming::add);
+        bobBackend.setOnMessageReceived(bobIncoming::add);
+
+        ContactItem bobContact = onlyContact(aliceBackend, bob.getId(), "Bob", true);
+        ContactItem aliceContact = onlyContact(bobBackend, alice.getId(), "Alice", true);
+
+        ChatMessage firstAck = aliceBackend.sendMessage(bobContact, "hello Bob")
+                .toCompletableFuture().get(3, TimeUnit.SECONDS);
+        ChatMessage firstDelivery = bobIncoming.poll(3, TimeUnit.SECONDS);
+        assertNotNull(firstDelivery);
+        assertEquals(firstAck.messageId(), firstDelivery.messageId());
+        assertEquals(alice.getId(), firstDelivery.senderId());
+        assertEquals(bob.getId(), firstDelivery.recipientId());
+        assertEquals("hello Bob", firstDelivery.text());
+        assertEquals(MessageDeliveryStatus.DELIVERED, firstAck.deliveryStatus());
+
+        ChatMessage replyAck = bobBackend.sendMessage(aliceContact, "hello Alice")
+                .toCompletableFuture().get(3, TimeUnit.SECONDS);
+        ChatMessage reply = aliceIncoming.poll(3, TimeUnit.SECONDS);
+        assertNotNull(reply);
+        assertEquals(replyAck.messageId(), reply.messageId());
+        assertEquals(bob.getId(), reply.senderId());
+        assertEquals("hello Alice", reply.text());
+
+        List<ChatMessage> bobHistory = bobBackend.getHistory(aliceContact)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertEquals(List.of("hello Bob", "hello Alice"),
+                bobHistory.stream().map(ChatMessage::text).toList());
+        assertTrue(bobHistory.getFirst().read());
+        assertFalse(bobHistory.getLast().read());
+
+        aliceBackend.getHistory(bobContact).toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertTrue(bobBackend.getHistory(aliceContact)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS).getLast().read());
+
+        for (int i = 0; i < 10; i++) {
+            String text = "rapid-" + i;
+            aliceBackend.sendMessage(bobContact, text)
+                    .toCompletableFuture().get(3, TimeUnit.SECONDS);
+        }
+        List<String> rapidMessages = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            ChatMessage received = bobIncoming.poll(3, TimeUnit.SECONDS);
+            assertNotNull(received);
+            rapidMessages.add(received.text());
+        }
+        assertEquals(
+                java.util.stream.IntStream.range(0, 10)
+                        .mapToObj(index -> "rapid-" + index)
+                        .toList(),
+                rapidMessages);
+
+        bobBackend.close();
+        assertTrue(waitForDisconnect(bob.getId()));
+        assertFalse(onlyContact(aliceBackend, bob.getId(), "Bob", false).online());
+        ChatMessage offlineAck = aliceBackend.sendMessage(bobContact, "while offline")
+                .toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertEquals(MessageDeliveryStatus.PERSISTED, offlineAck.deliveryStatus());
+        assertEquals(1, count("SELECT COUNT(*) FROM private_conversation_pair"));
+
+        bobBackend = login(bob);
+        bobBackend.setOnMessageReceived(bobIncoming::add);
+        onlyContact(aliceBackend, bob.getId(), "Bob", true);
+        ContactItem aliceAfterReconnect = onlyContact(
+                bobBackend, alice.getId(), "Alice", true);
+        List<ChatMessage> reopened = bobBackend.getHistory(aliceAfterReconnect)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertEquals("while offline", reopened.getLast().text());
+        assertEquals(MessageDeliveryStatus.DELIVERED, reopened.getLast().deliveryStatus());
+        assertEquals(1, count("SELECT COUNT(*) FROM conversation"));
+        assertEquals(13, count("SELECT COUNT(*) FROM message"));
+    }
+
+    @Test
+    void deliveryAcknowledgementStaysPersistedWhenDatabaseStatusUpdateFails() throws Exception {
+        SocketChatBackend aliceBackend = login(alice);
+        SocketChatBackend bobBackend = login(bob);
+        ContactItem bobContact = onlyContact(aliceBackend, bob.getId(), "Bob", true);
+
+        try (Connection connection = DatabaseConnection.seConnecter();
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TRIGGER fail_step32_delivery "
+                    + "BEFORE UPDATE OF delivery_status ON message "
+                    + "BEGIN SELECT RAISE(ABORT, 'forced delivery failure'); END");
+        }
+
+        ChatMessage acknowledgement = aliceBackend.sendMessage(
+                        bobContact, "status update must remain persisted")
+                .toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertEquals(MessageDeliveryStatus.PERSISTED,
+                acknowledgement.deliveryStatus());
+
+        bobBackend.close();
+        aliceBackend.close();
+    }
+
+    @Test
+    void legacyHistoryMarksAllUnreadMessagesBeyond500AsRead() throws Exception {
+        MessageDAOImpl dao = new MessageDAOImpl();
+        for (int i = 0; i < 505; i++) {
+            dao.enregistrerMessagePrive(
+                    alice.getId(),
+                    bob.getId(),
+                    "legacy-bulk-" + i,
+                    "legacy-" + i);
+        }
+
+        try (Socket console = new Socket("localhost", port);
+             var input = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(console.getInputStream()));
+             var output = new java.io.PrintWriter(console.getOutputStream(), true)) {
+            output.println(bob.getEmail());
+            output.println("bob-test-secret");
+            assertTrue(input.readLine().startsWith("Bienvenue Bob"));
+            output.println("/history " + alice.getId());
+
+            int messageLines = 0;
+            String line;
+            while ((line = input.readLine()) != null) {
+                if ("===== FIN HISTORIQUE =====".equals(line)) {
+                    break;
+                }
+                if (line.startsWith("[") && line.contains(" : ")) {
+                    messageLines++;
+                }
+            }
+            assertEquals(500, messageLines);
+        }
+
+        assertEquals(0, count(
+                "SELECT COUNT(*) FROM message m "
+                        + "WHERE m.expediteur_id = " + alice.getId()
+                        + " AND m.lu = 0"));
+    }
+
+    @Test
+    void legacyConsoleMessageIsFramedForUiAndRemainsPersisted() throws Exception {
+        SocketChatBackend bobBackend = login(bob);
+        BlockingQueue<ChatMessage> incoming = new LinkedBlockingQueue<>();
+        bobBackend.setOnMessageReceived(incoming::add);
+
+        try (Socket console = new Socket("localhost", port);
+             var input = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(console.getInputStream()));
+             var output = new java.io.PrintWriter(console.getOutputStream(), true)) {
+            output.println(alice.getEmail());
+            output.println("alice-test-secret");
+            assertTrue(input.readLine().startsWith("Bienvenue Alice"));
+            output.println("/msg " + bob.getId() + " legacy hello");
+            ChatMessage event = incoming.poll(3, TimeUnit.SECONDS);
+            assertNotNull(event);
+            assertEquals("legacy hello", event.text());
+            assertTrue(input.readLine().contains("Message envoyé"));
+        }
+
+        List<ChatMessage> history = bobBackend.getHistory(
+                onlyContact(bobBackend, alice.getId(), "Alice", false))
+                .toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertEquals("legacy hello", history.getFirst().text());
+    }
+
+    private SocketChatBackend login(Utilisateur user) throws Exception {
+        SocketChatBackend backend = new SocketChatBackend("localhost", port);
+        backends.add(backend);
+        assertTrue(backend.login(user.getEmail(), user.getMotdepasse()));
+        return backend;
+    }
+
+    private static ContactItem onlyContact(
+            SocketChatBackend backend,
+            int expectedId,
+            String expectedName,
+            boolean expectedOnline) throws Exception {
+        List<ContactItem> contacts = backend.getContacts();
+        assertEquals(1, contacts.size());
+        ContactItem contact = contacts.getFirst();
+        assertEquals(expectedId, contact.userId());
+        assertEquals(expectedName, contact.name());
+        assertEquals(expectedOnline, contact.online());
+        return contact;
+    }
+
+    private boolean waitForDisconnect(int userId) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (clientManager.isConnected(userId) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        return !clientManager.isConnected(userId);
+    }
+
+    private int count(String sql) throws Exception {
+        try (Connection connection = DatabaseConnection.seConnecter();
+             Statement statement = connection.createStatement();
+             var result = statement.executeQuery(sql)) {
+            result.next();
+            return result.getInt(1);
+        }
+    }
+}

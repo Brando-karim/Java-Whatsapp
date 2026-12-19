@@ -6,6 +6,7 @@ import com.whatsapp.ui.core.ChatMessage;
 import com.whatsapp.ui.core.ContactItem;
 import com.whatsapp.ui.group.CreateGroupDialog;
 import javafx.application.Platform;
+import javafx.concurrent.Task;
 import javafx.geometry.Insets;
 import javafx.scene.Parent;
 import javafx.scene.control.Button;
@@ -18,8 +19,12 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
 
-import java.time.LocalDateTime;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Main window: contacts on the left, conversation on the right. */
 public class MainView {
@@ -30,6 +35,9 @@ public class MainView {
     private final Label chatTitle = new Label("Sélectionnez une discussion");
     private final TextField input = new TextField();
     private final Button sendButton = new Button("Envoyer");
+    private final ObservableList<ContactItem> contacts = FXCollections.observableArrayList();
+    private final Label contactsPlaceholder = new Label("Chargement des contacts...");
+    private final Set<Integer> visibleMessageIds = new HashSet<>();
     private ContactItem selected;
 
     public MainView(ChatBackend backend) {
@@ -38,6 +46,11 @@ public class MainView {
         root.setCenter(buildChatPane());
         // The callback may come from a network thread -> always go through Platform.runLater
         backend.setOnMessageReceived(m -> Platform.runLater(() -> onMessageReceived(m)));
+        backend.setOnConnectionLost(error -> Platform.runLater(() -> {
+            input.setDisable(true);
+            sendButton.setDisable(true);
+            messagesBox.getChildren().add(new Label("Connexion au serveur perdue."));
+        }));
     }
 
     public Parent getRoot() {
@@ -52,7 +65,7 @@ public class MainView {
         newGroupButton.getStyleClass().add("primary-button");
         newGroupButton.setOnAction(e -> CreateGroupDialog.show(
                 root.getScene().getWindow(),
-                backend.getContacts(),
+                List.copyOf(contacts),
                 (name, members) -> System.out.println(
                         "TODO create group '" + name + "' with " + members.size() + " members")));
 
@@ -61,14 +74,17 @@ public class MainView {
         header.getStyleClass().add("left-header");
 
         ListView<ContactItem> contactList = new ListView<>();
-        contactList.getItems().addAll(backend.getContacts());
+        contactList.setItems(contacts);
+        contactList.setPlaceholder(contactsPlaceholder);
         contactList.setCellFactory(lv -> new ListCell<>() {
             @Override
             protected void updateItem(ContactItem contact, boolean empty) {
                 super.updateItem(contact, empty);
                 setText(empty || contact == null
                         ? null
-                        : contact.name() + (contact.online() ? "   ● en ligne" : ""));
+                        : contact.name() + (contact.online()
+                                ? " (en ligne)"
+                                : " (hors ligne)"));
             }
         });
         contactList.getSelectionModel().selectedItemProperty().addListener((obs, old, contact) -> {
@@ -80,7 +96,28 @@ public class MainView {
 
         VBox left = new VBox(header, contactList);
         left.setPrefWidth(280);
+        loadContacts();
         return left;
+    }
+
+    private void loadContacts() {
+        Task<List<ContactItem>> task = new Task<>() {
+            @Override
+            protected List<ContactItem> call() throws Exception {
+                return backend.getContacts();
+            }
+        };
+        task.setOnSucceeded(event -> {
+            contacts.setAll(task.getValue());
+            contactsPlaceholder.setText(
+                    contacts.isEmpty() ? "Aucun contact disponible." : "");
+        });
+        task.setOnFailed(event -> contactsPlaceholder.setText(
+                "Impossible de charger les contacts."));
+
+        Thread loader = new Thread(task, "chat-contacts");
+        loader.setDaemon(true);
+        loader.start();
     }
 
     private BorderPane buildChatPane() {
@@ -116,30 +153,92 @@ public class MainView {
         selected = contact;
         chatTitle.setText(contact.name());
         messagesBox.getChildren().clear();
-        for (ChatMessage m : backend.getHistory(contact.phone())) {
-            messagesBox.getChildren().add(MessageBubble.create(m));
+        visibleMessageIds.clear();
+
+        if (!backend.isMessagingEnabled()) {
+            messagesBox.getChildren().add(new Label(
+                    "La messagerie n'est pas disponible."));
+            input.setDisable(true);
+            sendButton.setDisable(true);
+            return;
         }
-        input.setDisable(false);
-        sendButton.setDisable(false);
-        input.requestFocus();
+
+        input.setDisable(true);
+        sendButton.setDisable(true);
+        backend.getHistory(contact).whenComplete((history, failure) ->
+                Platform.runLater(() -> {
+                    if (selected != contact) {
+                        return;
+                    }
+                    if (failure != null) {
+                        messagesBox.getChildren().add(
+                                new Label("Impossible de charger l'historique."));
+                    } else {
+                        for (ChatMessage message : history) {
+                            addMessage(message);
+                        }
+                    }
+                    input.setDisable(false);
+                    sendButton.setDisable(false);
+                    input.requestFocus();
+                }));
     }
 
     private void send() {
         String text = input.getText().trim();
-        if (text.isEmpty() || selected == null) {
+        ContactItem contact = selected;
+        if (text.isEmpty() || contact == null || !backend.isMessagingEnabled()) {
             return;
         }
-        backend.sendMessage(selected.phone(), text);
-        messagesBox.getChildren().add(
-                MessageBubble.create(new ChatMessage(selected.phone(), text, LocalDateTime.now(), true)));
-        input.clear();
+        input.setDisable(true);
+        sendButton.setDisable(true);
+        backend.sendMessage(contact, text).whenComplete((message, failure) ->
+                Platform.runLater(() -> {
+                    if (selected == contact) {
+                        if (failure != null) {
+                            messagesBox.getChildren().add(
+                                    new Label("Le message n'a pas pu être envoyé."));
+                        } else {
+                            addMessage(message);
+                            input.clear();
+                        }
+                        input.setDisable(false);
+                        sendButton.setDisable(false);
+                        input.requestFocus();
+                    }
+                }));
     }
 
     private void onMessageReceived(ChatMessage message) {
-        // already on the JavaFX thread here
-        if (selected != null && selected.phone().equals(message.contactPhone())) {
-            messagesBox.getChildren().add(MessageBubble.create(message));
+        if (selected != null && isForContact(message, selected)) {
+            if (!addMessage(message)) {
+                return;
+            }
+            if (!message.mine()) {
+                backend.markRead(message).whenComplete((ignored, failure) -> {
+                    if (failure != null) {
+                        System.err.println("Unable to update message read status: "
+                                + failure.getMessage());
+                    }
+                });
+            }
         }
         // TODO: unread badge / notification for the other conversations
+    }
+
+    private boolean addMessage(ChatMessage message) {
+        if (message.messageId() > 0 && !visibleMessageIds.add(message.messageId())) {
+            return false;
+        }
+        messagesBox.getChildren().add(MessageBubble.create(message));
+        return true;
+    }
+
+    private static boolean isForContact(ChatMessage message, ContactItem contact) {
+        if (contact.userId() != null) {
+            return message.peerUserId() == contact.userId();
+        }
+        return contact.mockConversationKey() != null
+                && contact.mockConversationKey().equals(message.contactKey());
     }
 }

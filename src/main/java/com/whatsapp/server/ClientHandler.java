@@ -1,40 +1,40 @@
-
 package com.whatsapp.server;
 
-import com.whatsapp.DAO.UtilisateurDAOImpl;
-import com.whatsapp.DAO.ConversationDAOImpl;
 import com.whatsapp.DAO.MessageDAOImpl;
-
+import com.whatsapp.DAO.UtilisateurDAOImpl;
+import com.whatsapp.model.ChatMessageInfo;
+import com.whatsapp.model.ContactInfo;
+import com.whatsapp.model.Message;
+import com.whatsapp.model.MessageDeliveryStatus;
 import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
-import com.whatsapp.model.Conversation;
-import com.whatsapp.model.ConversationPrivee;
-import com.whatsapp.model.Message;
-import com.whatsapp.model.MessageNormal;
+import com.whatsapp.protocol.ChatProtocol;
+import com.whatsapp.protocol.ContactProtocol;
 
-import java.util.List;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
-
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.UUID;
 
 public class ClientHandler implements Runnable {
 
+    private static final DateTimeFormatter LEGACY_DATE_FORMAT =
+            DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+
     private final Socket clientSocket;
     private final ClientManager clientManager;
-
     private final UtilisateurDAOImpl utilisateurDAO = new UtilisateurDAOImpl();
-    private final ConversationDAOImpl conversationDAO = new ConversationDAOImpl();
     private final MessageDAOImpl messageDAO = new MessageDAOImpl();
 
     private String username;
     private int userId;
     private PrintWriter output;
-    private boolean registered = false;
+    private boolean registered;
+    private volatile boolean structuredProtocol;
     private Utilisateur utilisateur;
 
     public ClientHandler(Socket socket, ClientManager clientManager) {
@@ -46,340 +46,390 @@ public class ClientHandler implements Runnable {
         return username;
     }
 
-    public synchronized boolean sendMessage(String message) {
+    public boolean supportsStructuredProtocol() {
+        return structuredProtocol;
+    }
 
+    public synchronized boolean sendMessage(String message) {
         if (output == null || clientSocket.isClosed()) {
             return false;
         }
 
         output.println(message);
-
         if (output.checkError()) {
             System.out.println("Erreur d'envoi vers l'utilisateur ID " + userId);
-
             try {
                 clientSocket.close();
             } catch (IOException e) {
-                System.out.println("Erreur lors de la fermeture du socket : "
-                        + e.getMessage());
+                System.out.println("Erreur lors de la fermeture du socket : " + e.getMessage());
             }
-
             return false;
         }
-
         return true;
-    }
-
-    private int trouverOuCreerConversation(int destinataireId) {
-
-        var conversations = conversationDAO.afficherParUtilisateur(userId);
-
-        for (Conversation conversation : conversations) {
-
-            if (conversation instanceof ConversationPrivee cp) {
-
-                int id1 = cp.getUtilisateur1().getId();
-                int id2 = cp.getUtilisateur2().getId();
-
-                if ((id1 == userId && id2 == destinataireId)
-                        || (id1 == destinataireId && id2 == userId)) {
-                    return cp.getId();
-                }
-            }
-        }
-
-        Utilisateur destinataire = utilisateurDAO.rechercher(destinataireId);
-
-        if (destinataire == null) {
-            return -1;
-        }
-
-        ConversationPrivee nouvelleConversation = new ConversationPrivee(
-                0,
-                LocalDateTime.now(),
-                utilisateur,
-                destinataire);
-
-        conversationDAO.ajouter(nouvelleConversation);
-
-        return nouvelleConversation.getId();
-    }
-
-    private int trouverConversation(int destinataireId) {
-
-        var conversations = conversationDAO.afficherParUtilisateur(userId);
-
-        for (Conversation conversation : conversations) {
-
-            if (conversation instanceof ConversationPrivee cp) {
-
-                int id1 = cp.getUtilisateur1().getId();
-                int id2 = cp.getUtilisateur2().getId();
-
-                if ((id1 == userId && id2 == destinataireId)
-                        || (id1 == destinataireId && id2 == userId)) {
-                    return cp.getId();
-                }
-            }
-        }
-
-        return -1;
     }
 
     @Override
     public void run() {
-
         try (
-                BufferedReader input = new BufferedReader(
-                        new InputStreamReader(clientSocket.getInputStream()));
-
+                BoundedSocketLineReader input =
+                        new BoundedSocketLineReader(clientSocket.getInputStream());
                 PrintWriter writer = new PrintWriter(
-                        clientSocket.getOutputStream(), true)) {
-
+                        clientSocket.getOutputStream(), true, StandardCharsets.UTF_8)) {
             output = writer;
 
-            // 1. Authentification
             String email = input.readLine();
             String password = input.readLine();
-
-            if (email == null || password == null
-                    || email.isBlank() || password.isBlank()) {
+            if (email == null || password == null || email.isBlank() || password.isBlank()) {
                 sendMessage("ERREUR : Identifiants invalides.");
                 return;
             }
 
             utilisateur = utilisateurDAO.rechercherParEmail(email);
-
-            if (utilisateur == null
-                    || !utilisateur.getMotdepasse().equals(password)) {
+            if (utilisateur == null || !utilisateur.getMotdepasse().equals(password)) {
                 sendMessage("ERREUR : Email ou mot de passe incorrect.");
                 return;
             }
 
             userId = utilisateur.getId();
             username = utilisateur.getNom();
-
-            // 2. Vérifier si l'utilisateur est déjà connecté
             if (!clientManager.addClient(userId, this)) {
                 sendMessage("ERREUR : Utilisateur déjà connecté.");
                 return;
             }
 
             registered = true;
-
-            // 3. Mettre à jour le statut
             utilisateur.setStatut(StatutUtilisateur.CONNECTE);
             utilisateurDAO.modifier(utilisateur);
-
             sendMessage("Bienvenue " + username + " !");
-
             clientManager.broadcast(
                     "[INFO] " + username + " a rejoint le serveur.",
                     this);
 
-            // 4. Traiter les commandes
-            String message;
-
-            while ((message = input.readLine()) != null) {
-
-                // Utilisateurs connectés
-                if (message.equalsIgnoreCase("/users")) {
-
-                    var users = clientManager.getConnectedUsernames();
-                    sendMessage("Utilisateurs connectés : " + users);
-
-                }
-
-                // Envoyer un message privé
-                else if (message.startsWith("/msg ")) {
-
-                    String[] parts = message.split(" ", 3);
-
-                    if (parts.length < 3
-                            || parts[1].isBlank()
-                            || parts[2].isBlank()) {
-                        sendMessage("UTILISATION : /msg ID Bonjour");
-                        continue;
-                    }
-
-                    int recipientId;
-
-                    try {
-                        recipientId = Integer.parseInt(parts[1]);
-                    } catch (NumberFormatException e) {
-                        sendMessage("ERREUR : L'ID du destinataire doit être un nombre.");
-                        continue;
-                    }
-
-                    if (recipientId == userId) {
-                        sendMessage("ERREUR : Vous ne pouvez pas vous envoyer un message.");
-                        continue;
-                    }
-
-                    String content = parts[2];
-
-                    // Trouver ou créer la conversation
-                    int conversationId = trouverOuCreerConversation(recipientId);
-
-                    if (conversationId == -1) {
-                        sendMessage("ERREUR : Destinataire introuvable.");
-                        continue;
-                    }
-
-                    // Construire le message
-                    MessageNormal nouveauMessage = new MessageNormal(
-                            0,
-                            content,
-                            LocalDateTime.now(),
-                            utilisateur);
-
-                    // Enregistrer le message
-                    boolean saved = messageDAO.ajouter(
-                            nouveauMessage,
-                            conversationId);
-
-                    if (!saved) {
-                        sendMessage("ERREUR : Impossible d'enregistrer le message.");
-                        continue;
-                    }
-
-                    // Transmettre si le destinataire est connecté
-                    ClientHandler target = clientManager.getClient(recipientId);
-
-                    if (target != null) {
-
-                        target.sendMessage(
-                                "[Message de " + username + "] " + content);
-
-                        sendMessage("Message envoyé à l'utilisateur ID " + recipientId);
-
-                    } else {
-                        sendMessage("Message enregistré. Le destinataire est déconnecté.");
-                    }
-
-                }
-
-                // Afficher les messages non lus
-                else if (message.equalsIgnoreCase("/unread")) {
-
-                    List<Message> messagesNonLus = messageDAO.afficherMessagesNonLus(userId);
-
-                    if (messagesNonLus.isEmpty()) {
-                        sendMessage("Vous n'avez aucun message non lu.");
-                        continue;
-                    }
-
-                    sendMessage("===== MESSAGES NON LUS =====");
-
-                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
-
-                    for (Message m : messagesNonLus) {
-
-                        String date = m.getDateEnvoi().format(formatter);
-
-                        sendMessage(
-                                "[" + date + "] "
-                                        + m.getExpediteur().getNom()
-                                        + " : " + m.getContenu());
-                    }
-
-                    sendMessage("===== FIN DES MESSAGES NON LUS =====");
-
-                }
-
-                // Afficher l'historique d'une conversation
-                else if (message.startsWith("/history ")) {
-
-                    String[] parts = message.split(" ", 2);
-
-                    if (parts.length < 2 || parts[1].isBlank()) {
-                        sendMessage("UTILISATION : /history ID");
-                        continue;
-                    }
-
-                    int recipientId;
-
-                    try {
-                        recipientId = Integer.parseInt(parts[1].trim());
-                    } catch (NumberFormatException e) {
-                        sendMessage("ERREUR : L'ID doit être un nombre.");
-                        continue;
-                    }
-
-                    // Rechercher la conversation privée
-                    int conversationId = trouverConversation(recipientId);
-
-                    if (conversationId == -1) {
-                        sendMessage("Aucune conversation trouvée.");
-                        continue;
-                    }
-
-                    // Récupérer les messages
-                    List<Message> historique = messageDAO.afficherParConversation(conversationId);
-
-                    if (historique.isEmpty()) {
-                        sendMessage("Aucun message dans cette conversation.");
-                        continue;
-                    }
-
-                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
-
-                    sendMessage("===== HISTORIQUE =====");
-
-                    for (Message m : historique) {
-
-                        String date = m.getDateEnvoi().format(formatter);
-
-                        sendMessage(
-                                "[" + date + "] "
-                                        + m.getExpediteur().getNom()
-                                        + " : " + m.getContenu());
-                    }
-
-                    // Marquer les messages reçus comme lus
-                    messageDAO.marquerCommeLus(conversationId, userId);
-
-                    sendMessage("===== FIN HISTORIQUE =====");
-
-                }
-
-                // Déconnexion
-                else if (message.equalsIgnoreCase("exit")) {
+            String command;
+            while ((command = input.readLine()) != null) {
+                if (ChatProtocol.HELLO.equals(command)) {
+                    structuredProtocol = true;
+                    sendMessage(ChatProtocol.READY);
+                } else if (command.equalsIgnoreCase("/contacts")) {
+                    sendContacts();
+                } else if (command.equalsIgnoreCase("/users")) {
+                    sendMessage("Utilisateurs connectés : "
+                            + clientManager.getConnectedUsernames());
+                } else if (command.startsWith("CHAT_SEND|")) {
+                    handleStructuredSend(command);
+                } else if (command.startsWith("CHAT_HISTORY|")) {
+                    handleStructuredHistory(command);
+                } else if (command.startsWith("CHAT_READ|")) {
+                    handleStructuredRead(command);
+                } else if (command.startsWith("/msg ")) {
+                    handleLegacySend(command);
+                } else if (command.equalsIgnoreCase("/unread")) {
+                    sendUnreadMessages();
+                } else if (command.startsWith("/history ")) {
+                    sendLegacyHistory(command);
+                } else if (command.equalsIgnoreCase("exit")) {
                     break;
-                }
-
-                else {
+                } else {
                     sendMessage("Commande inconnue.");
                 }
             }
-
         } catch (IOException e) {
-
             System.out.println("Erreur client : " + e.getMessage());
-
         } finally {
+            disconnect();
+        }
+    }
 
-            // 5. Déconnexion et mise à jour du statut
-            if (registered) {
+    private void handleStructuredSend(String command) {
+        String requestId = extractRequestId(command);
+        ChatProtocol.SendRequest request;
+        try {
+            request = ChatProtocol.decodeSendRequest(command);
+        } catch (IOException e) {
+            sendChatError(requestId, "MALFORMED_REQUEST", "Invalid send request.");
+            return;
+        }
+        if (request.recipientId() == userId) {
+            sendChatError(request.requestId(), "INVALID_RECIPIENT",
+                    "You cannot message yourself.");
+            return;
+        }
 
-                boolean removed = clientManager.removeClient(userId, this);
+        ChatMessageInfo message;
+        try {
+            message = messageDAO.enregistrerMessagePrive(
+                    userId,
+                    request.recipientId(),
+                    request.requestId(),
+                    request.content());
+        } catch (SQLException e) {
+            System.err.println("Could not persist a message from user ID " + userId + ": "
+                    + e.getMessage());
+            sendChatError(request.requestId(), "MESSAGE_NOT_SAVED",
+                    "The message could not be saved.");
+            return;
+        }
 
-                if (removed) {
+        if (message.deliveryStatus() != MessageDeliveryStatus.DELIVERED) {
+            DeliveryResult delivery = deliverMessage(message);
+            if (delivery.statusPersisted()) {
+                message = message.withDeliveryStatus(MessageDeliveryStatus.DELIVERED);
+            } else {
+                message = message.withDeliveryStatus(MessageDeliveryStatus.PERSISTED);
+            }
+        }
+        sendMessage(ChatProtocol.encodeAck(request.requestId(), message));
+    }
 
-                    utilisateur.setStatut(StatutUtilisateur.DECONNECTE);
-                    utilisateurDAO.modifier(utilisateur);
+    private DeliveryResult deliverMessage(ChatMessageInfo message) {
+        ClientHandler target = clientManager.getClient(message.recipientId());
+        if (target == null) {
+            return DeliveryResult.offline();
+        }
 
-                    clientManager.broadcast(
-                            "[INFO] " + username + " a quitté le serveur.",
-                            null);
+        String payload = target.supportsStructuredProtocol()
+                ? ChatProtocol.encodeEvent(
+                        message.withDeliveryStatus(MessageDeliveryStatus.DELIVERED))
+                : "[Message de " + message.senderName() + "] " + message.content();
+        if (!target.sendMessage(payload)) {
+            return DeliveryResult.offline();
+        }
+
+        try {
+            if (messageDAO.marquerCommeLivre(message.id(), message.recipientId())) {
+                return DeliveryResult.delivered();
+            }
+            System.err.println("Could not update delivery status for message ID "
+                    + message.id() + ": recipient update returned false.");
+        } catch (SQLException e) {
+            System.err.println("Could not update delivery status for message ID "
+                    + message.id() + ": " + e.getMessage());
+        }
+        return DeliveryResult.socketOnly();
+    }
+
+    private void handleStructuredHistory(String command) {
+        String requestId = extractRequestId(command);
+        ChatProtocol.HistoryRequest request;
+        try {
+            request = ChatProtocol.decodeHistoryRequest(command);
+        } catch (IOException e) {
+            sendChatError(requestId, "MALFORMED_REQUEST", "Invalid history request.");
+            return;
+        }
+        if (request.peerId() == userId) {
+            sendChatError(request.requestId(), "INVALID_RECIPIENT",
+                    "A conversation with yourself does not exist.");
+            return;
+        }
+
+        try {
+            List<ChatMessageInfo> messages = messageDAO.historiquePrivee(
+                    userId,
+                    request.peerId(),
+                    request.limit());
+            synchronized (this) {
+                if (!sendMessage(ChatProtocol.encodeHistoryBegin(
+                        request.requestId(), request.peerId()))) {
+                    return;
                 }
+                for (ChatMessageInfo message : messages) {
+                    if (!sendMessage(ChatProtocol.encodeHistoryItem(
+                            request.requestId(), message))) {
+                        return;
+                    }
+                }
+                sendMessage(ChatProtocol.encodeHistoryEnd(request.requestId()));
             }
+        } catch (SQLException e) {
+            System.err.println("Could not load history for user ID " + userId + ": "
+                    + e.getMessage());
+            sendChatError(request.requestId(), "HISTORY_UNAVAILABLE",
+                    "Conversation history could not be loaded.");
+        }
+    }
 
-            try {
-                clientSocket.close();
-            } catch (IOException e) {
-                System.out.println("Erreur fermeture socket.");
+    private void handleStructuredRead(String command) {
+        String requestId = extractRequestId(command);
+        ChatProtocol.ReadRequest request;
+        try {
+            request = ChatProtocol.decodeReadRequest(command);
+        } catch (IOException e) {
+            sendChatError(requestId, "MALFORMED_REQUEST", "Invalid read request.");
+            return;
+        }
+        try {
+            boolean markedRead = messageDAO.marquerCommeLu(request.messageId(), userId);
+            sendMessage(ChatProtocol.encodeReadAck(
+                    request.requestId(), request.messageId(), markedRead));
+        } catch (SQLException e) {
+            System.err.println("Could not mark message as read for user ID " + userId + ": "
+                    + e.getMessage());
+            sendChatError(request.requestId(), "READ_STATUS_UNAVAILABLE",
+                    "The message read status could not be updated.");
+        }
+    }
+
+    private void handleLegacySend(String command) {
+        String[] parts = command.split(" ", 3);
+        if (parts.length < 3 || parts[1].isBlank() || parts[2].isBlank()) {
+            sendMessage("UTILISATION : /msg ID Bonjour");
+            return;
+        }
+
+        int recipientId;
+        try {
+            recipientId = Integer.parseInt(parts[1]);
+        } catch (NumberFormatException e) {
+            sendMessage("ERREUR : L'ID du destinataire doit être un nombre.");
+            return;
+        }
+        if (recipientId == userId) {
+            sendMessage("ERREUR : Vous ne pouvez pas vous envoyer un message.");
+            return;
+        }
+
+        try {
+            ChatMessageInfo message = messageDAO.enregistrerMessagePrive(
+                    userId,
+                    recipientId,
+                    UUID.randomUUID().toString(),
+                    parts[2]);
+            DeliveryResult delivery = message.deliveryStatus() == MessageDeliveryStatus.DELIVERED
+                    ? DeliveryResult.delivered()
+                    : deliverMessage(message);
+            if (delivery.socketDelivered()) {
+                sendMessage("Message envoyé à l'utilisateur ID " + recipientId);
+            } else {
+                sendMessage("Message enregistré. Le destinataire est déconnecté.");
             }
+        } catch (SQLException e) {
+            System.err.println("Could not persist a legacy message from user ID " + userId + ": "
+                    + e.getMessage());
+            sendMessage("ERREUR : Impossible d'enregistrer le message.");
+        }
+    }
+
+    private void sendUnreadMessages() {
+        List<Message> messagesNonLus = messageDAO.afficherMessagesNonLus(userId);
+        if (messagesNonLus.isEmpty()) {
+            sendMessage("Vous n'avez aucun message non lu.");
+            return;
+        }
+        sendMessage("===== MESSAGES NON LUS =====");
+        for (Message message : messagesNonLus) {
+            String date = message.getDateEnvoi().format(LEGACY_DATE_FORMAT);
+            sendMessage("[" + date + "] " + message.getExpediteur().getNom()
+                    + " : " + message.getContenu());
+        }
+        sendMessage("===== FIN DES MESSAGES NON LUS =====");
+    }
+
+    private void sendLegacyHistory(String command) {
+        String[] parts = command.split(" ", 2);
+        if (parts.length < 2 || parts[1].isBlank()) {
+            sendMessage("UTILISATION : /history ID");
+            return;
+        }
+
+        int recipientId;
+        try {
+            recipientId = Integer.parseInt(parts[1].trim());
+        } catch (NumberFormatException e) {
+            sendMessage("ERREUR : L'ID doit être un nombre.");
+            return;
+        }
+        if (recipientId == userId) {
+            sendMessage("Aucune conversation trouvée.");
+            return;
+        }
+
+        try {
+            List<ChatMessageInfo> history =
+                    messageDAO.historiquePrivee(userId, recipientId, 500);
+            if (history.isEmpty()) {
+                sendMessage("Aucune conversation trouvée.");
+                return;
+            }
+            sendMessage("===== HISTORIQUE =====");
+            for (ChatMessageInfo message : history) {
+                String date = message.sentAt().format(LEGACY_DATE_FORMAT);
+                sendMessage("[" + date + "] " + message.senderName()
+                        + " : " + message.content());
+            }
+            sendMessage("===== FIN HISTORIQUE =====");
+        } catch (SQLException e) {
+            System.err.println("Could not load legacy history for user ID " + userId + ": "
+                    + e.getMessage());
+            sendMessage("ERREUR : Impossible de charger l'historique.");
+        }
+    }
+
+    private void sendContacts() {
+        synchronized (this) {
+            if (!sendMessage(ContactProtocol.BEGIN_MARKER)) {
+                return;
+            }
+            try {
+                for (ContactInfo contact : utilisateurDAO.afficherContactsExcluant(userId)) {
+                    ContactInfo withStatus = new ContactInfo(
+                            contact.id(),
+                            contact.displayName(),
+                            clientManager.isConnected(contact.id()));
+                    if (!sendMessage(ContactProtocol.encode(withStatus))) {
+                        return;
+                    }
+                }
+            } catch (SQLException e) {
+                System.err.println("Unable to load contacts for user ID " + userId + ": "
+                        + e.getMessage());
+                sendMessage(ContactProtocol.ERROR_MARKER);
+            }
+            sendMessage(ContactProtocol.END_MARKER);
+        }
+    }
+
+    private void sendChatError(String requestId, String code, String message) {
+        sendMessage(ChatProtocol.encodeError(requestId, code, message));
+    }
+
+    private static String extractRequestId(String command) {
+        String[] parts = command.split("\\|", -1);
+        if (parts.length > 1 && parts[1].matches("[A-Za-z0-9-]{1,64}")) {
+            return parts[1];
+        }
+        return UUID.randomUUID().toString();
+    }
+
+    private record DeliveryResult(boolean socketDelivered, boolean statusPersisted) {
+        private static DeliveryResult offline() {
+            return new DeliveryResult(false, false);
+        }
+
+        private static DeliveryResult socketOnly() {
+            return new DeliveryResult(true, false);
+        }
+
+        private static DeliveryResult delivered() {
+            return new DeliveryResult(true, true);
+        }
+    }
+
+    private void disconnect() {
+        if (registered) {
+            boolean removed = clientManager.removeClient(userId, this);
+            if (removed) {
+                utilisateur.setStatut(StatutUtilisateur.DECONNECTE);
+                utilisateurDAO.modifier(utilisateur);
+                clientManager.broadcast(
+                        "[INFO] " + username + " a quitté le serveur.",
+                        null);
+            }
+        }
+        try {
+            clientSocket.close();
+        } catch (IOException e) {
+            System.out.println("Erreur fermeture socket.");
         }
     }
 }

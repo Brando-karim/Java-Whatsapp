@@ -44,7 +44,14 @@ public final class CreateGroupDialog {
             @Override
             protected void updateItem(ContactItem contact, boolean empty) {
                 super.updateItem(contact, empty);
-                setText(empty || contact == null ? null : contact.name() + " (" + contact.phone() + ")");
+                String identifier = contact == null
+                        ? ""
+                        : contact.userId() != null
+                                ? "ID " + contact.userId()
+                                : contact.mockConversationKey();
+                setText(empty || contact == null
+                        ? null
+                        : contact.name() + " (" + identifier + ")");
             }
         });
 

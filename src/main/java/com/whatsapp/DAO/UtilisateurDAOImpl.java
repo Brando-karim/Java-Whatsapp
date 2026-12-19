@@ -1,12 +1,14 @@
 
 package com.whatsapp.DAO;
 
+import com.whatsapp.model.ContactInfo;
 import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
@@ -161,6 +163,35 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
         }
 
         return u;
+    }
+
+    @Override
+    public List<ContactInfo> afficherContactsExcluant(int utilisateurId) throws SQLException {
+        try (Connection con = DatabaseConnection.seConnecter()) {
+            if (con == null) {
+                throw new SQLException("Unable to connect to the contacts database.");
+            }
+            return afficherContactsExcluant(con, utilisateurId);
+        }
+    }
+
+    List<ContactInfo> afficherContactsExcluant(Connection con, int utilisateurId)
+            throws SQLException {
+        String sql = "SELECT id, nom FROM utilisateur WHERE id <> ? ORDER BY id";
+        List<ContactInfo> contacts = new ArrayList<>();
+
+        try (PreparedStatement ps = con.prepareStatement(sql)) {
+            ps.setInt(1, utilisateurId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    contacts.add(new ContactInfo(
+                            rs.getInt("id"),
+                            rs.getString("nom"),
+                            false));
+                }
+            }
+        }
+        return contacts;
     }
 
     // Transforme une ligne de la table en objet Utilisateur.

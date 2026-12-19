@@ -1,23 +1,26 @@
 package com.whatsapp.ui;
 
 import com.whatsapp.ui.core.ChatBackend;
-import com.whatsapp.ui.core.MockChatBackend;
+import com.whatsapp.ui.core.SocketChatBackend;
 import com.whatsapp.ui.login.LoginView;
 import com.whatsapp.ui.main.MainView;
 import com.whatsapp.ui.util.Styles;
+import java.io.IOException;
 import javafx.application.Application;
 import javafx.scene.Scene;
 import javafx.stage.Stage;
 
 /**
- * UI-only entry point (login -> main window) running on the mock backend.
+ * UI entry point (login -> main window) using server authentication and messaging.
  * The team entry point stays com.whatsapp.App (do not edit it).
  */
 public class UiApp extends Application {
 
+    private ChatBackend backend;
+
     @Override
     public void start(Stage stage) {
-        ChatBackend backend = new MockChatBackend(); // TODO: replace by the real adapter later
+        backend = new SocketChatBackend();
 
         LoginView login = new LoginView(backend, () -> showMain(stage, backend));
         Scene scene = new Scene(login.getRoot(), 360, 420);
@@ -36,5 +39,12 @@ public class UiApp extends Application {
         stage.setTitle("WhatsApp - " + backend.getCurrentUserName());
         stage.setScene(scene);
         stage.centerOnScreen();
+    }
+
+    @Override
+    public void stop() throws IOException {
+        if (backend != null) {
+            backend.close();
+        }
     }
 }
