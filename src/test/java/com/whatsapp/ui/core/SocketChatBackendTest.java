@@ -5,22 +5,29 @@ import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.DataProtocol;
 import com.whatsapp.model.AuthenticatedUser;
+import com.whatsapp.model.ChatMessageInfo;
+import com.whatsapp.model.MessageDeliveryStatus;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.io.IOException;
+import java.time.LocalDateTime;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -131,6 +138,30 @@ class SocketChatBackendTest {
     }
 
     @Test
+    void receivesMessageWhileContactsResponseIsStillPending() throws Exception {
+        try (InterleavedServer server = new InterleavedServer();
+             SocketChatBackend backend = new SocketChatBackend("localhost", server.port());
+             ExecutorService requests = Executors.newSingleThreadExecutor()) {
+            BlockingQueue<ChatMessage> incoming = new LinkedBlockingQueue<>();
+            backend.setOnMessageReceived(incoming::add);
+            assertTrue(backend.login("alice@example.com", "secret"));
+
+            Future<List<ContactItem>> contacts = requests.submit(backend::getContacts);
+            ChatMessage event = incoming.poll(2, TimeUnit.SECONDS);
+            assertNotNull(event);
+            assertEquals(2, event.senderId());
+            assertEquals(1, event.recipientId());
+            assertEquals("arrived during contacts request", event.text());
+            assertFalse(contacts.isDone());
+
+            server.releaseContactsResponse.countDown();
+            assertTrue(contacts.get(2, TimeUnit.SECONDS).isEmpty());
+            backend.close();
+            server.exchange.get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void malformedAuthenticationResponseReturnsServerErrorWithoutLeakingCredentials()
             throws Exception {
         try (AuthServer server = new AuthServer("{not-json");
@@ -201,6 +232,10 @@ class SocketChatBackendTest {
                                 throw new IOException("Expected chat protocol handshake.");
                             }
                             output.println(ChatProtocol.READY);
+                            if (!ChatProtocol.JSON_HELLO.equals(input.readLine())) {
+                                throw new IOException("Expected JSON messaging handshake.");
+                            }
+                            output.println(ChatProtocol.JSON_READY);
                             disconnected = "exit".equals(input.readLine());
                         }
                     } else {
@@ -208,6 +243,10 @@ class SocketChatBackendTest {
                             throw new IOException("Expected chat protocol handshake.");
                         }
                         output.println(ChatProtocol.READY);
+                        if (!ChatProtocol.JSON_HELLO.equals(input.readLine())) {
+                            throw new IOException("Expected JSON messaging handshake.");
+                        }
+                        output.println(ChatProtocol.JSON_READY);
                         disconnected = "exit".equals(input.readLine());
                     }
                     return new AuthExchange(email, password, disconnected);
@@ -272,6 +311,10 @@ class SocketChatBackendTest {
                         throw new IOException("Expected chat protocol handshake.");
                     }
                     output.println(ChatProtocol.READY);
+                    if (!ChatProtocol.JSON_HELLO.equals(input.readLine())) {
+                        throw new IOException("Expected JSON messaging handshake.");
+                    }
+                    output.println(ChatProtocol.JSON_READY);
                     DataProtocol.Request request = DataProtocol.decodeRequest(input.readLine());
                     if (!(request instanceof DataProtocol.ContactsRequest contactsRequest)) {
                         throw new IOException("Expected contacts request.");
@@ -299,6 +342,73 @@ class SocketChatBackendTest {
 
         @Override
         public void close() throws Exception {
+            serverSocket.close();
+            executor.shutdownNow();
+        }
+    }
+
+    private static final class InterleavedServer implements AutoCloseable {
+        private final ServerSocket serverSocket;
+        private final ExecutorService executor = Executors.newSingleThreadExecutor();
+        private final CountDownLatch releaseContactsResponse = new CountDownLatch(1);
+        private final Future<AuthExchange> exchange;
+
+        private InterleavedServer() throws IOException {
+            serverSocket = new ServerSocket(0);
+            exchange = executor.submit(() -> {
+                try (Socket client = serverSocket.accept();
+                     BufferedReader input = new BufferedReader(
+                             new InputStreamReader(client.getInputStream()));
+                     PrintWriter output = new PrintWriter(client.getOutputStream(), true)) {
+                    AuthenticationProtocol.Request auth =
+                            AuthenticationProtocol.decodeRequest(input.readLine());
+                    output.println(AuthenticationProtocol.encodeSuccess(
+                            1, "Alice", auth.email()));
+                    if (!ChatProtocol.HELLO.equals(input.readLine())) {
+                        throw new IOException("Expected chat protocol handshake.");
+                    }
+                    output.println(ChatProtocol.READY);
+                    if (!ChatProtocol.JSON_HELLO.equals(input.readLine())) {
+                        throw new IOException("Expected JSON messaging handshake.");
+                    }
+                    output.println(ChatProtocol.JSON_READY);
+
+                    DataProtocol.Request request = DataProtocol.decodeRequest(input.readLine());
+                    if (!(request instanceof DataProtocol.ContactsRequest contactsRequest)) {
+                        throw new IOException("Expected contacts request.");
+                    }
+                    ChatMessageInfo incoming = new ChatMessageInfo(
+                            21,
+                            9,
+                            2,
+                            1,
+                            "Bob",
+                            "arrived during contacts request",
+                            LocalDateTime.of(2026, 12, 19, 12, 0),
+                            false,
+                            MessageDeliveryStatus.DELIVERED,
+                            false);
+                    output.println(ChatProtocol.encodeJsonEvent(incoming));
+                    if (!releaseContactsResponse.await(2, TimeUnit.SECONDS)) {
+                        throw new IOException("Test did not release the contacts response.");
+                    }
+                    output.println(DataProtocol.encodeContactsBegin(
+                            contactsRequest.requestId()));
+                    output.println(DataProtocol.encodeContactsEnd(
+                            contactsRequest.requestId()));
+                    return new AuthExchange(
+                            auth.email(), auth.password(), "exit".equals(input.readLine()));
+                }
+            });
+        }
+
+        private int port() {
+            return serverSocket.getLocalPort();
+        }
+
+        @Override
+        public void close() throws Exception {
+            releaseContactsResponse.countDown();
             serverSocket.close();
             executor.shutdownNow();
         }

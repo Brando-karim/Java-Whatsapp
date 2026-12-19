@@ -1,5 +1,8 @@
 package com.whatsapp.protocol;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.whatsapp.model.ChatMessageInfo;
 import com.whatsapp.model.MessageDeliveryStatus;
 
@@ -16,7 +19,13 @@ public final class ChatProtocol {
 
     public static final String HELLO = "CHAT_HELLO|1";
     public static final String READY = "CHAT_READY|1";
+    public static final String JSON_HELLO =
+            "{\"type\":\"CHAT_PROTOCOL_HELLO\",\"version\":1}";
+    public static final String JSON_READY =
+            "{\"type\":\"CHAT_PROTOCOL_READY\",\"version\":1}";
     public static final int MAX_MESSAGE_BYTES = 64 * 1024;
+    private static final int MAX_FRAME_BYTES = 128 * 1024;
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final String SEND = "CHAT_SEND";
     private static final String HISTORY = "CHAT_HISTORY";
     private static final String READ = "CHAT_READ";
@@ -32,6 +41,205 @@ public final class ChatProtocol {
             throw new IllegalArgumentException("Message content must not be blank.");
         }
         return SEND + "|" + requestId + "|" + recipientId + "|" + encodeText(content);
+    }
+
+    public static String encodeJsonSendRequest(
+            String requestId,
+            int recipientId,
+            String content) {
+        validateRequestId(requestId);
+        validateUserId(recipientId);
+        validateContent(content);
+        if (content.isBlank()) {
+            throw new IllegalArgumentException("Message content must not be blank.");
+        }
+        ObjectNode frame = jsonFrame("CHAT_SEND_REQUEST", requestId);
+        frame.put("recipientId", recipientId);
+        frame.put("contentBase64", encodeText(content));
+        return writeJsonFrame(frame);
+    }
+
+    public static JsonSendRequest decodeJsonSendRequest(String line) throws IOException {
+        ObjectNode frame = parseJsonFrame(line);
+        if (!"CHAT_SEND_REQUEST".equals(requiredText(frame, "type"))) {
+            throw new IOException("Malformed JSON send request.");
+        }
+        String requestId = parseRequestId(requiredText(frame, "requestId"));
+        int recipientId = requiredJsonPositiveInt(frame, "recipientId");
+        String content = decodeText(requiredText(frame, "contentBase64"));
+        if (content.isBlank()) {
+            throw new IOException("Message content must not be blank.");
+        }
+        return new JsonSendRequest(requestId, recipientId, content);
+    }
+
+    public static boolean isJsonSendRequest(String line) {
+        if (line == null || !line.stripLeading().startsWith("{")) {
+            return false;
+        }
+        try {
+            JsonNode frame = JSON.readTree(line);
+            return frame != null && "CHAT_SEND_REQUEST".equals(frame.path("type").asText());
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    public static String encodeJsonAck(String requestId, ChatMessageInfo message) {
+        ObjectNode frame = jsonFrame("CHAT_MESSAGE_ACK", requestId);
+        appendJsonMessage(frame, message);
+        return writeJsonFrame(frame);
+    }
+
+    public static String encodeJsonEvent(ChatMessageInfo message) {
+        ObjectNode frame = JSON.createObjectNode();
+        frame.put("type", "CHAT_MESSAGE_EVENT");
+        appendJsonMessage(frame, message);
+        return writeJsonFrame(frame);
+    }
+
+    public static String encodeJsonError(String requestId, String code, String message) {
+        validateRequestId(requestId);
+        if (code == null || !code.matches("[A-Z_]{1,32}") || message == null) {
+            throw new IllegalArgumentException("Invalid protocol error.");
+        }
+        ObjectNode frame = jsonFrame("CHAT_MESSAGE_ERROR", requestId);
+        frame.put("code", code);
+        frame.put("message", message);
+        return writeJsonFrame(frame);
+    }
+
+    public static boolean isJsonMessageFrame(String line) {
+        if (line == null || !line.stripLeading().startsWith("{")) {
+            return false;
+        }
+        try {
+            JsonNode frame = JSON.readTree(line);
+            String type = frame == null ? "" : frame.path("type").asText();
+            return type.startsWith("CHAT_MESSAGE_");
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    public static JsonServerFrame decodeJsonServerFrame(String line) throws IOException {
+        ObjectNode frame = parseJsonFrame(line);
+        String type = requiredText(frame, "type");
+        return switch (type) {
+            case "CHAT_MESSAGE_ACK" -> new JsonAck(
+                    parseRequestId(requiredText(frame, "requestId")),
+                    readJsonMessage(frame));
+            case "CHAT_MESSAGE_EVENT" -> new JsonEvent(readJsonMessage(frame));
+            case "CHAT_MESSAGE_ERROR" -> {
+                String requestId = parseRequestId(requiredText(frame, "requestId"));
+                String code = requiredText(frame, "code");
+                if (!code.matches("[A-Z_]{1,32}")) {
+                    throw new IOException("Malformed message error code.");
+                }
+                yield new JsonError(requestId, code, requiredText(frame, "message"));
+            }
+            default -> throw new IOException("Unknown JSON message frame.");
+        };
+    }
+
+    private static void appendJsonMessage(ObjectNode frame, ChatMessageInfo message) {
+        frame.put("id", message.id());
+        frame.put("senderId", message.senderId());
+        frame.put("recipientId", message.recipientId());
+        frame.put("senderNameBase64", encodeText(message.senderName()));
+        frame.put("contentBase64", encodeText(message.content()));
+        frame.put("sentAt", message.sentAt().toString());
+        frame.put("read", message.read());
+        frame.put("deliveryStatus", message.deliveryStatus().name());
+        frame.put("duplicate", message.duplicate());
+    }
+
+    private static JsonMessage readJsonMessage(JsonNode frame) throws IOException {
+        int messageId = requiredJsonPositiveInt(frame, "id");
+        int senderId = requiredJsonPositiveInt(frame, "senderId");
+        int recipientId = requiredJsonPositiveInt(frame, "recipientId");
+        String senderName = decodeText(requiredText(frame, "senderNameBase64"));
+        String content = decodeText(requiredText(frame, "contentBase64"));
+        LocalDateTime sentAt = parseTime(requiredText(frame, "sentAt"));
+        boolean read = requiredBoolean(frame, "read");
+        boolean duplicate = requiredBoolean(frame, "duplicate");
+        MessageDeliveryStatus status =
+                parseDeliveryStatus(requiredText(frame, "deliveryStatus"));
+        if (senderName.isBlank()) {
+            throw new IOException("Message sender name must not be blank.");
+        }
+        return new JsonMessage(
+                messageId,
+                senderId,
+                recipientId,
+                senderName,
+                content,
+                sentAt,
+                read,
+                status,
+                duplicate);
+    }
+
+    private static int requiredJsonPositiveInt(JsonNode frame, String name) throws IOException {
+        JsonNode value = frame.get(name);
+        if (value == null || !value.isIntegralNumber()
+                || value.longValue() <= 0 || value.longValue() > Integer.MAX_VALUE) {
+            throw new IOException("Missing or malformed " + name + " ID.");
+        }
+        return value.intValue();
+    }
+
+    private static ObjectNode jsonFrame(String type, String requestId) {
+        validateRequestId(requestId);
+        ObjectNode frame = JSON.createObjectNode();
+        frame.put("type", type);
+        frame.put("requestId", requestId);
+        return frame;
+    }
+
+    private static ObjectNode parseJsonFrame(String line) throws IOException {
+        if (line == null || line.isBlank()
+                || line.getBytes(StandardCharsets.UTF_8).length > MAX_FRAME_BYTES) {
+            throw new IOException("Malformed or oversized JSON message frame.");
+        }
+        JsonNode frame;
+        try {
+            frame = JSON.readTree(line);
+        } catch (IOException e) {
+            throw new IOException("Malformed JSON message frame.", e);
+        }
+        if (frame == null || !frame.isObject()) {
+            throw new IOException("JSON message frame must be an object.");
+        }
+        return (ObjectNode) frame;
+    }
+
+    private static String requiredText(JsonNode frame, String name) throws IOException {
+        JsonNode value = frame.get(name);
+        if (value == null || !value.isTextual()) {
+            throw new IOException("Missing or malformed " + name + ".");
+        }
+        return value.textValue();
+    }
+
+    private static boolean requiredBoolean(JsonNode frame, String name) throws IOException {
+        JsonNode value = frame.get(name);
+        if (value == null || !value.isBoolean()) {
+            throw new IOException("Missing or malformed " + name + ".");
+        }
+        return value.booleanValue();
+    }
+
+    private static String writeJsonFrame(ObjectNode frame) {
+        try {
+            String line = JSON.writeValueAsString(frame);
+            if (line.getBytes(StandardCharsets.UTF_8).length > MAX_FRAME_BYTES) {
+                throw new IllegalArgumentException("JSON message frame is too large.");
+            }
+            return line;
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Could not encode JSON message frame.", e);
+        }
     }
 
     public static SendRequest decodeSendRequest(String line) throws IOException {
@@ -306,6 +514,34 @@ public final class ChatProtocol {
     }
 
     public record SendRequest(String requestId, int recipientId, String content) {
+    }
+
+    public record JsonSendRequest(String requestId, int recipientId, String content) {
+    }
+
+    public sealed interface JsonServerFrame permits JsonAck, JsonEvent, JsonError {
+    }
+
+    public record JsonAck(String requestId, JsonMessage message) implements JsonServerFrame {
+    }
+
+    public record JsonEvent(JsonMessage message) implements JsonServerFrame {
+    }
+
+    public record JsonError(String requestId, String code, String message)
+            implements JsonServerFrame {
+    }
+
+    public record JsonMessage(
+            int messageId,
+            int senderId,
+            int recipientId,
+            String senderName,
+            String content,
+            LocalDateTime sentAt,
+            boolean read,
+            MessageDeliveryStatus deliveryStatus,
+            boolean duplicate) {
     }
 
     public record HistoryRequest(String requestId, int peerId, int limit) {

@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -226,6 +227,82 @@ class ClientHandlerIntegrationTest {
         assertEquals(MessageDeliveryStatus.DELIVERED, reopened.getLast().deliveryStatus());
         assertEquals(1, count("SELECT COUNT(*) FROM conversation"));
         assertEquals(13, count("SELECT COUNT(*) FROM message"));
+    }
+
+    @Test
+    void privateMessagesReachOnlyTheIntendedConnectedRecipient() throws Exception {
+        Utilisateur charlie = new Utilisateur(
+                0, "Charlie", "charlie@example.test", "charlie-test-secret",
+                StatutUtilisateur.DECONNECTE);
+        new UtilisateurDAOImpl().ajouter(charlie);
+
+        SocketChatBackend aliceBackend = login(alice);
+        SocketChatBackend bobBackend = login(bob);
+        SocketChatBackend charlieBackend = login(charlie);
+        BlockingQueue<ChatMessage> bobIncoming = new LinkedBlockingQueue<>();
+        BlockingQueue<ChatMessage> charlieIncoming = new LinkedBlockingQueue<>();
+        bobBackend.setOnMessageReceived(bobIncoming::add);
+        charlieBackend.setOnMessageReceived(charlieIncoming::add);
+
+        ContactItem bobContact = ContactItem.serverUser(bob.getId(), "Bob", true);
+        ChatMessage acknowledgement = aliceBackend.sendMessage(
+                        bobContact, "private to Bob")
+                .toCompletableFuture().get(3, TimeUnit.SECONDS);
+
+        ChatMessage received = bobIncoming.poll(3, TimeUnit.SECONDS);
+        assertNotNull(received);
+        assertEquals(acknowledgement.messageId(), received.messageId());
+        assertEquals(alice.getId(), received.senderId());
+        assertEquals(bob.getId(), received.recipientId());
+        assertEquals("private to Bob", received.text());
+        assertEquals(MessageDeliveryStatus.DELIVERED, acknowledgement.deliveryStatus());
+        assertNull(charlieIncoming.poll(200, TimeUnit.MILLISECONDS));
+        assertEquals(1, count("SELECT COUNT(*) FROM message"));
+    }
+
+    @Test
+    void blankMessagesAndUnknownRecipientsAreRejectedWithoutPersistence() throws Exception {
+        SocketChatBackend aliceBackend = login(alice);
+        ContactItem bobContact = ContactItem.serverUser(bob.getId(), "Bob", false);
+
+        java.util.concurrent.ExecutionException blankError = assertThrows(
+                java.util.concurrent.ExecutionException.class,
+                () -> aliceBackend.sendMessage(bobContact, " \n ")
+                        .toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertTrue(blankError.getCause().getMessage().contains("Invalid message content"));
+
+        ContactItem unknownRecipient = ContactItem.serverUser(999_999, "Missing", false);
+        java.util.concurrent.ExecutionException recipientError = assertThrows(
+                java.util.concurrent.ExecutionException.class,
+                () -> aliceBackend.sendMessage(unknownRecipient, "must not persist")
+                        .toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertTrue(recipientError.getCause().getMessage().contains("INVALID_RECIPIENT"));
+        assertEquals(0, count("SELECT COUNT(*) FROM message"));
+    }
+
+    @Test
+    void persistenceFailureDoesNotAcknowledgeOrDeliver() throws Exception {
+        SocketChatBackend aliceBackend = login(alice);
+        SocketChatBackend bobBackend = login(bob);
+        BlockingQueue<ChatMessage> bobIncoming = new LinkedBlockingQueue<>();
+        bobBackend.setOnMessageReceived(bobIncoming::add);
+        ContactItem bobContact = ContactItem.serverUser(bob.getId(), "Bob", true);
+
+        try (Connection connection = DatabaseConnection.seConnecter();
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TRIGGER fail_step6_insert "
+                    + "BEFORE INSERT ON message "
+                    + "BEGIN SELECT RAISE(ABORT, 'forced persistence failure'); END");
+        }
+
+        java.util.concurrent.ExecutionException error = assertThrows(
+                java.util.concurrent.ExecutionException.class,
+                () -> aliceBackend.sendMessage(bobContact, "must not be delivered")
+                        .toCompletableFuture().get(3, TimeUnit.SECONDS));
+
+        assertTrue(error.getCause().getMessage().contains("MESSAGE_NOT_SAVED"));
+        assertNull(bobIncoming.poll(200, TimeUnit.MILLISECONDS));
+        assertEquals(0, count("SELECT COUNT(*) FROM message"));
     }
 
     @Test

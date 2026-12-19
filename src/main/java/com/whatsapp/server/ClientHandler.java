@@ -37,6 +37,7 @@ public class ClientHandler implements Runnable {
     private PrintWriter output;
     private boolean registered;
     private volatile boolean structuredProtocol;
+    private volatile boolean jsonMessagingProtocol;
     private Utilisateur utilisateur;
 
     public ClientHandler(Socket socket, ClientManager clientManager) {
@@ -50,6 +51,10 @@ public class ClientHandler implements Runnable {
 
     public boolean supportsStructuredProtocol() {
         return structuredProtocol;
+    }
+
+    public boolean supportsJsonMessagingProtocol() {
+        return jsonMessagingProtocol;
     }
 
     public synchronized boolean sendMessage(String message) {
@@ -153,6 +158,12 @@ public class ClientHandler implements Runnable {
                 if (ChatProtocol.HELLO.equals(command)) {
                     structuredProtocol = true;
                     sendMessage(ChatProtocol.READY);
+                } else if (ChatProtocol.JSON_HELLO.equals(command)) {
+                    structuredProtocol = true;
+                    jsonMessagingProtocol = true;
+                    sendMessage(ChatProtocol.JSON_READY);
+                } else if (ChatProtocol.isJsonSendRequest(command)) {
+                    handleJsonMessageRequest(command);
                 } else if (DataProtocol.isJsonFrame(command)) {
                     handleDataRequest(command);
                 } else if (command.equalsIgnoreCase("/contacts")) {
@@ -194,24 +205,55 @@ public class ClientHandler implements Runnable {
             sendChatError(requestId, "MALFORMED_REQUEST", "Invalid send request.");
             return;
         }
-        if (request.recipientId() == userId) {
-            sendChatError(request.requestId(), "INVALID_RECIPIENT",
-                    "You cannot message yourself.");
+        processPrivateMessage(
+                request.requestId(), request.recipientId(), request.content(), false);
+    }
+
+    private void handleJsonMessageRequest(String command) {
+        String requestId = extractJsonRequestId(command);
+        try {
+            ChatProtocol.JsonSendRequest request = ChatProtocol.decodeJsonSendRequest(command);
+            processPrivateMessage(
+                    request.requestId(), request.recipientId(), request.content(), true);
+        } catch (IOException e) {
+            sendJsonMessageError(requestId, "MALFORMED_REQUEST", "Invalid send request.");
+        }
+    }
+
+    private void processPrivateMessage(
+            String requestId,
+            int recipientId,
+            String content,
+            boolean jsonProtocol) {
+        if (recipientId == userId) {
+            sendMessageError(requestId, "INVALID_RECIPIENT",
+                    "You cannot message yourself.", jsonProtocol);
+            return;
+        }
+
+        try {
+            if (utilisateurDAO.rechercherContactExcluant(userId, recipientId) == null) {
+                sendMessageError(requestId, "INVALID_RECIPIENT",
+                        "The selected recipient does not exist.", jsonProtocol);
+                return;
+            }
+        } catch (SQLException e) {
+            System.err.println("Could not validate recipient for user ID " + userId + ": "
+                    + e.getMessage());
+            sendMessageError(requestId, "RECIPIENT_UNAVAILABLE",
+                    "The recipient could not be validated.", jsonProtocol);
             return;
         }
 
         ChatMessageInfo message;
         try {
             message = messageDAO.enregistrerMessagePrive(
-                    userId,
-                    request.recipientId(),
-                    request.requestId(),
-                    request.content());
+                    userId, recipientId, requestId, content);
         } catch (SQLException e) {
             System.err.println("Could not persist a message from user ID " + userId + ": "
                     + e.getMessage());
-            sendChatError(request.requestId(), "MESSAGE_NOT_SAVED",
-                    "The message could not be saved.");
+            sendMessageError(requestId, "MESSAGE_NOT_SAVED",
+                    "The message could not be saved.", jsonProtocol);
             return;
         }
 
@@ -223,7 +265,9 @@ public class ClientHandler implements Runnable {
                 message = message.withDeliveryStatus(MessageDeliveryStatus.PERSISTED);
             }
         }
-        sendMessage(ChatProtocol.encodeAck(request.requestId(), message));
+        sendMessage(jsonProtocol
+                ? ChatProtocol.encodeJsonAck(requestId, message)
+                : ChatProtocol.encodeAck(requestId, message));
     }
 
     private DeliveryResult deliverMessage(ChatMessageInfo message) {
@@ -232,10 +276,15 @@ public class ClientHandler implements Runnable {
             return DeliveryResult.offline();
         }
 
-        String payload = target.supportsStructuredProtocol()
-                ? ChatProtocol.encodeEvent(
-                        message.withDeliveryStatus(MessageDeliveryStatus.DELIVERED))
-                : "[Message de " + message.senderName() + "] " + message.content();
+        ChatMessageInfo delivered = message.withDeliveryStatus(MessageDeliveryStatus.DELIVERED);
+        String payload;
+        if (target.supportsJsonMessagingProtocol()) {
+            payload = ChatProtocol.encodeJsonEvent(delivered);
+        } else if (target.supportsStructuredProtocol()) {
+            payload = ChatProtocol.encodeEvent(delivered);
+        } else {
+            payload = "[Message de " + message.senderName() + "] " + message.content();
+        }
         if (!target.sendMessage(payload)) {
             return DeliveryResult.offline();
         }
@@ -518,6 +567,22 @@ public class ClientHandler implements Runnable {
 
     private void sendChatError(String requestId, String code, String message) {
         sendMessage(ChatProtocol.encodeError(requestId, code, message));
+    }
+
+    private void sendJsonMessageError(String requestId, String code, String message) {
+        sendMessage(ChatProtocol.encodeJsonError(requestId, code, message));
+    }
+
+    private void sendMessageError(
+            String requestId,
+            String code,
+            String message,
+            boolean jsonProtocol) {
+        if (jsonProtocol) {
+            sendJsonMessageError(requestId, code, message);
+        } else {
+            sendChatError(requestId, code, message);
+        }
     }
 
     private void sendAuthenticationFailure(

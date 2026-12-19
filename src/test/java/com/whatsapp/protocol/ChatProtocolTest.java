@@ -49,6 +49,46 @@ class ChatProtocolTest {
     }
 
     @Test
+    void jsonSendRequestOmitsSenderIdentityAndRoundTripsUnicodeContent() throws Exception {
+        String text = "Bonjour | Zoë 李\nsecond line";
+        String request = ChatProtocol.encodeJsonSendRequest("json-request-1", 42, text);
+
+        ChatProtocol.JsonSendRequest decoded =
+                ChatProtocol.decodeJsonSendRequest(request);
+
+        assertEquals("json-request-1", decoded.requestId());
+        assertEquals(42, decoded.recipientId());
+        assertEquals(text, decoded.content());
+        assertFalse(request.contains("senderId"));
+        assertThrows(IllegalArgumentException.class,
+                () -> ChatProtocol.encodeJsonSendRequest("json-request-2", 42, "  "));
+    }
+
+    @Test
+    void jsonAcknowledgementAndEventPreservePersistedMessageFields() throws Exception {
+        LocalDateTime sentAt = LocalDateTime.of(2026, 12, 19, 10, 15);
+        ChatMessageInfo message = new ChatMessageInfo(
+                17, 3, 1, 2, "Alice", "hello | Zoë\n", sentAt,
+                false, MessageDeliveryStatus.DELIVERED, true);
+
+        ChatProtocol.JsonAck ack = assertInstanceOf(
+                ChatProtocol.JsonAck.class,
+                ChatProtocol.decodeJsonServerFrame(
+                        ChatProtocol.encodeJsonAck("json-request-3", message)));
+        ChatProtocol.JsonEvent event = assertInstanceOf(
+                ChatProtocol.JsonEvent.class,
+                ChatProtocol.decodeJsonServerFrame(ChatProtocol.encodeJsonEvent(message)));
+
+        assertEquals("json-request-3", ack.requestId());
+        assertEquals(message.id(), ack.message().messageId());
+        assertEquals(message.senderId(), event.message().senderId());
+        assertEquals(message.recipientId(), event.message().recipientId());
+        assertEquals(message.content(), event.message().content());
+        assertEquals(sentAt, event.message().sentAt());
+        assertTrue(ack.message().duplicate());
+    }
+
+    @Test
     void malformedRequestsAndFramesAreRejected() {
         assertThrows(IOException.class,
                 () -> ChatProtocol.decodeSendRequest("CHAT_SEND|x|1|not-base64%"));
@@ -56,6 +96,11 @@ class ChatProtocolTest {
                 () -> ChatProtocol.decodeHistoryRequest("CHAT_HISTORY|r|1|501"));
         assertThrows(IOException.class,
                 () -> ChatProtocol.decodeServerFrame("CHAT_ACK|r|0|1|2|bad|DELIVERED"));
+        assertThrows(IOException.class,
+                () -> ChatProtocol.decodeJsonSendRequest(
+                        "{\"type\":\"CHAT_SEND_REQUEST\","
+                                + "\"requestId\":\"x\",\"recipientId\":42,"
+                                + "\"contentBase64\":\"IA\"}"));
         assertThrows(IllegalArgumentException.class,
                 () -> ChatProtocol.encodeSendRequest("r", 1, " \n "));
     }

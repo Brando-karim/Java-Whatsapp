@@ -173,6 +173,15 @@ public class SocketChatBackend implements ChatBackend {
                 throw new IOException("Server did not accept the chat protocol.");
             }
 
+            candidateOutput.println(ChatProtocol.JSON_HELLO);
+            if (candidateOutput.checkError()) {
+                throw new IOException("Could not negotiate JSON messaging protocol.");
+            }
+            String jsonReady = candidateInput.readLine();
+            if (!ChatProtocol.JSON_READY.equals(jsonReady)) {
+                throw new IOException("Server did not accept JSON messaging protocol.");
+            }
+
             candidate.setSoTimeout(0);
             synchronized (lifecycleLock) {
                 if (closed || socket != candidate) {
@@ -198,6 +207,9 @@ public class SocketChatBackend implements ChatBackend {
                 synchronized (lifecycleLock) {
                     if (socket == candidate) {
                         socket = null;
+                        authenticated = false;
+                        authenticatedUser = null;
+                        currentUserName = "Moi";
                     }
                 }
                 closeQuietly(candidateInput, candidateOutput, candidate);
@@ -275,7 +287,8 @@ public class SocketChatBackend implements ChatBackend {
         registerPending(requestId, pending);
         String command;
         try {
-            command = ChatProtocol.encodeSendRequest(requestId, contact.userId(), text);
+            command = ChatProtocol.encodeJsonSendRequest(
+                    requestId, contact.userId(), text);
         } catch (IllegalArgumentException e) {
             failPending(requestId, new IOException("Invalid message content.", e));
             return pending.future;
@@ -383,6 +396,10 @@ public class SocketChatBackend implements ChatBackend {
         try {
             String line;
             while ((line = reader.readLine()) != null) {
+                if (ChatProtocol.isJsonMessageFrame(line)) {
+                    handleJsonMessageFrame(ChatProtocol.decodeJsonServerFrame(line));
+                    continue;
+                }
                 if (DataProtocol.isJsonFrame(line)) {
                     handleDataResponse(DataProtocol.decodeResponse(line));
                     continue;
@@ -425,6 +442,75 @@ public class SocketChatBackend implements ChatBackend {
         }
     }
 
+    private void handleJsonMessageFrame(ChatProtocol.JsonServerFrame frame)
+            throws IOException {
+        if (frame instanceof ChatProtocol.JsonEvent event) {
+            ChatProtocol.JsonMessage message = event.message();
+            int currentUserId = authenticatedUser == null ? -1 : authenticatedUser.id();
+            if (message.recipientId() != currentUserId || message.senderId() == currentUserId) {
+                throw new IOException("Message event is not addressed to this user.");
+            }
+            if (rememberMessage(message.messageId())) {
+                ChatMessage received = new ChatMessage(
+                        userContactKey(message.senderId()),
+                        message.senderId(),
+                        message.messageId(),
+                        message.senderId(),
+                        message.recipientId(),
+                        message.content(),
+                        message.sentAt(),
+                        false,
+                        message.read(),
+                        message.deliveryStatus());
+                Consumer<ChatMessage> listener = messageListener;
+                if (listener != null) {
+                    try {
+                        listener.accept(received);
+                    } catch (RuntimeException e) {
+                        System.err.println("Chat message listener failed: " + e.getMessage());
+                    }
+                }
+            }
+            return;
+        }
+        if (frame instanceof ChatProtocol.JsonAck ack) {
+            PendingRequest request = pendingRequests.get(ack.requestId());
+            if (request == null) {
+                return;
+            }
+            ChatProtocol.JsonMessage message = ack.message();
+            int currentUserId = authenticatedUser == null ? -1 : authenticatedUser.id();
+            if (!(request instanceof SendPending send)
+                    || send.peerId != message.recipientId()
+                    || message.senderId() != currentUserId
+                    || !send.content.equals(message.content())) {
+                throw new IOException("Unexpected message acknowledgement.");
+            }
+            if (pendingRequests.remove(ack.requestId(), request)) {
+                send.future.complete(new ChatMessage(
+                        userContactKey(send.peerId),
+                        send.peerId,
+                        message.messageId(),
+                        message.senderId(),
+                        message.recipientId(),
+                        message.content(),
+                        message.sentAt(),
+                        true,
+                        message.read(),
+                        message.deliveryStatus()));
+            }
+            return;
+        }
+        if (frame instanceof ChatProtocol.JsonError error) {
+            PendingRequest request = pendingRequests.remove(error.requestId());
+            if (request != null) {
+                request.fail(new IOException(error.code() + ": " + error.message()));
+            }
+            return;
+        }
+        throw new IOException("Unsupported JSON message response.");
+    }
+
     private void handleDataResponse(DataProtocol.Response response) throws IOException {
         PendingRequest request = pendingRequests.get(response.requestId());
         if (request == null) {
@@ -450,7 +536,7 @@ public class SocketChatBackend implements ChatBackend {
             ContactInfo contact = contactItem.contact();
             int currentUserId = authenticatedUser == null ? -1 : authenticatedUser.id();
             if (contact.id() == currentUserId || !contacts.contactIds.add(contact.id())) {
-                    throw new IOException("Invalid or duplicate contact in response.");
+                throw new IOException("Invalid or duplicate contact in response.");
             }
             contacts.contacts.add(ContactItem.serverUser(
                     contact.id(), contact.displayName(), contact.online()));
