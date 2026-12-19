@@ -3,6 +3,8 @@ package com.whatsapp.ui.core;
 import com.whatsapp.model.ContactInfo;
 import com.whatsapp.protocol.ContactProtocol;
 import com.whatsapp.protocol.ChatProtocol;
+import com.whatsapp.protocol.AuthenticationProtocol;
+import com.whatsapp.model.AuthenticatedUser;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedReader;
@@ -26,11 +28,15 @@ class SocketChatBackendTest {
 
     @Test
     void authenticatesAndKeepsSocketUntilBackendCloses() throws Exception {
-        try (AuthServer server = new AuthServer("Bienvenue Alice !")) {
+        try (AuthServer server = new AuthServer(
+                AuthenticationProtocol.encodeSuccess(1, "Alice", "alice@example.com"))) {
             SocketChatBackend backend = new SocketChatBackend("localhost", server.port());
             try {
                 assertTrue(backend.login("alice@example.com", "secret"));
                 assertEquals("Alice", backend.getCurrentUserName());
+                AuthenticatedUser authenticated = backend.getAuthenticatedUser();
+                assertEquals(1, authenticated.id());
+                assertEquals("alice@example.com", authenticated.email());
                 assertFalse(server.exchange.isDone());
             } finally {
                 backend.close();
@@ -48,7 +54,10 @@ class SocketChatBackendTest {
         assertRejectedAuthentication(
                 "missing@example.com",
                 "secret",
-                "ERREUR : Email ou mot de passe incorrect.");
+                AuthenticationProtocol.encodeError(
+                        "UNKNOWN_EMAIL",
+                        "Cet email n'est pas enregistré."),
+                ChatBackend.LoginStatus.UNKNOWN_EMAIL);
     }
 
     @Test
@@ -56,7 +65,10 @@ class SocketChatBackendTest {
         assertRejectedAuthentication(
                 "alice@example.com",
                 "wrong",
-                "ERREUR : Email ou mot de passe incorrect.");
+                AuthenticationProtocol.encodeError(
+                        "INCORRECT_PASSWORD",
+                        "Mot de passe incorrect."),
+                ChatBackend.LoginStatus.INVALID_CREDENTIALS);
     }
 
     @Test
@@ -119,13 +131,30 @@ class SocketChatBackendTest {
         }
     }
 
+    @Test
+    void malformedAuthenticationResponseReturnsServerErrorWithoutLeakingCredentials()
+            throws Exception {
+        try (AuthServer server = new AuthServer("{not-json");
+             SocketChatBackend backend = new SocketChatBackend("localhost", server.port())) {
+            ChatBackend.LoginResult result =
+                    backend.loginWithResult("alice@example.com", "secret");
+            assertEquals(ChatBackend.LoginStatus.SERVER_ERROR, result.status());
+            assertTrue(result.message().contains("authentication"));
+            assertFalse(result.message().contains("secret"));
+        }
+    }
+
     private static void assertRejectedAuthentication(
             String email,
             String password,
-            String response) throws Exception {
+            String response,
+            ChatBackend.LoginStatus expectedStatus) throws Exception {
         try (AuthServer server = new AuthServer(response);
              SocketChatBackend backend = new SocketChatBackend("localhost", server.port())) {
-            assertFalse(backend.login(email, password));
+            ChatBackend.LoginResult result =
+                    backend.loginWithResult(email, password);
+            assertEquals(expectedStatus, result.status());
+            assertEquals(null, backend.getAuthenticatedUser());
             AuthExchange exchange = server.exchange.get(2, TimeUnit.SECONDS);
             assertEquals(email, exchange.email());
             assertEquals(password, exchange.password());
@@ -148,12 +177,33 @@ class SocketChatBackendTest {
                      BufferedReader input = new BufferedReader(
                              new InputStreamReader(client.getInputStream()));
                      PrintWriter output = new PrintWriter(client.getOutputStream(), true)) {
-                    String email = input.readLine();
-                    String password = input.readLine();
+                    String firstLine = input.readLine();
+                    String email;
+                    String password;
+                    if (firstLine != null && firstLine.trim().startsWith("{")) {
+                        AuthenticationProtocol.Request request =
+                                AuthenticationProtocol.decodeRequest(firstLine);
+                        email = request.email();
+                        password = request.password();
+                    } else {
+                        email = firstLine;
+                        password = input.readLine();
+                    }
                     output.println(authenticationResponse);
                     boolean disconnected;
                     if (authenticationResponse.startsWith("ERREUR")) {
                         disconnected = input.readLine() == null;
+                    } else if (authenticationResponse.startsWith("{")) {
+                        if (authenticationResponse.contains("\"type\":\"AUTH_ERROR\"")
+                                || authenticationResponse.contains("{not-json")) {
+                            disconnected = input.readLine() == null;
+                        } else {
+                            if (!ChatProtocol.HELLO.equals(input.readLine())) {
+                                throw new IOException("Expected chat protocol handshake.");
+                            }
+                            output.println(ChatProtocol.READY);
+                            disconnected = "exit".equals(input.readLine());
+                        }
                     } else {
                         if (!ChatProtocol.HELLO.equals(input.readLine())) {
                             throw new IOException("Expected chat protocol handshake.");
@@ -189,9 +239,20 @@ class SocketChatBackendTest {
                      BufferedReader input = new BufferedReader(
                              new InputStreamReader(client.getInputStream()));
                      PrintWriter output = new PrintWriter(client.getOutputStream(), true)) {
-                    String email = input.readLine();
-                    String password = input.readLine();
-                    output.println("Bienvenue Alice !");
+                    String firstLine = input.readLine();
+                    String email;
+                    String password;
+                    if (firstLine != null && firstLine.trim().startsWith("{")) {
+                        AuthenticationProtocol.Request request =
+                                AuthenticationProtocol.decodeRequest(firstLine);
+                        email = request.email();
+                        password = request.password();
+                    } else {
+                        email = firstLine;
+                        password = input.readLine();
+                    }
+                    output.println(AuthenticationProtocol.encodeSuccess(
+                            1, "Alice", email));
                     if (!ChatProtocol.HELLO.equals(input.readLine())) {
                         throw new IOException("Expected chat protocol handshake.");
                     }

@@ -3,6 +3,7 @@ package com.whatsapp.server;
 import com.whatsapp.DAO.CreationTables;
 import com.whatsapp.DAO.DatabaseConnection;
 import com.whatsapp.DAO.MessageDAOImpl;
+import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.DAO.UtilisateurDAOImpl;
 import com.whatsapp.model.MessageDeliveryStatus;
 import com.whatsapp.model.StatutUtilisateur;
@@ -109,6 +110,39 @@ class ClientHandlerIntegrationTest {
             System.clearProperty("whatsapp.database.path");
         } else {
             System.setProperty("whatsapp.database.path", previousDatabasePath);
+        }
+    }
+
+    @Test
+    void jsonAuthenticationDistinguishesUnknownAndIncorrectCredentials() throws Exception {
+        try (Socket unknownSocket = new Socket("localhost", port);
+             var unknownInput = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(unknownSocket.getInputStream()));
+             var unknownOutput = new java.io.PrintWriter(
+                     unknownSocket.getOutputStream(), true)) {
+            unknownOutput.println(AuthenticationProtocol.encodeRequest(
+                    "missing@example.test", "not-the-password"));
+            AuthenticationProtocol.Response unknownResponse =
+                    AuthenticationProtocol.decodeResponse(unknownInput.readLine());
+            AuthenticationProtocol.Response.Failure unknown =
+                    (AuthenticationProtocol.Response.Failure) unknownResponse;
+            assertEquals("UNKNOWN_EMAIL", unknown.code());
+            assertFalse(unknown.message().contains("not-the-password"));
+        }
+
+        try (Socket passwordSocket = new Socket("localhost", port);
+             var passwordInput = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(passwordSocket.getInputStream()));
+             var passwordOutput = new java.io.PrintWriter(
+                     passwordSocket.getOutputStream(), true)) {
+            passwordOutput.println(AuthenticationProtocol.encodeRequest(
+                    alice.getEmail(), "wrong-password"));
+            AuthenticationProtocol.Response passwordResponse =
+                    AuthenticationProtocol.decodeResponse(passwordInput.readLine());
+            AuthenticationProtocol.Response.Failure password =
+                    (AuthenticationProtocol.Response.Failure) passwordResponse;
+            assertEquals("INCORRECT_PASSWORD", password.code());
+            assertFalse(password.message().contains("wrong-password"));
         }
     }
 

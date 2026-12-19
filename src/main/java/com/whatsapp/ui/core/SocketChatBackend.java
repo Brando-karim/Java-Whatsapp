@@ -1,6 +1,8 @@
 package com.whatsapp.ui.core;
 
+import com.whatsapp.model.AuthenticatedUser;
 import com.whatsapp.model.ContactInfo;
+import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.ContactProtocol;
 
@@ -56,6 +58,7 @@ public class SocketChatBackend implements ChatBackend {
     private BufferedReader input;
     private PrintWriter output;
     private volatile String currentUserName = "Moi";
+    private volatile AuthenticatedUser authenticatedUser;
     private volatile Consumer<ChatMessage> messageListener;
     private volatile Consumer<IOException> connectionLostListener;
     private volatile CompletableFuture<List<ContactItem>> contactsPending;
@@ -81,8 +84,15 @@ public class SocketChatBackend implements ChatBackend {
 
     @Override
     public boolean login(String email, String password) throws IOException {
+        return loginWithResult(email, password).status() == LoginStatus.SUCCESS;
+    }
+
+    @Override
+    public LoginResult loginWithResult(String email, String password) throws IOException {
         if (email == null || email.isBlank() || password == null || password.isBlank()) {
-            return false;
+            return LoginResult.failure(
+                    LoginStatus.INVALID_CREDENTIALS,
+                    "Email or password is missing.");
         }
 
         Socket candidate = new Socket();
@@ -107,8 +117,7 @@ public class SocketChatBackend implements ChatBackend {
             candidateOutput = new PrintWriter(
                     candidate.getOutputStream(), true, StandardCharsets.UTF_8);
 
-            candidateOutput.println(email);
-            candidateOutput.println(password);
+            candidateOutput.println(AuthenticationProtocol.encodeRequest(email, password));
             if (candidateOutput.checkError()) {
                 throw new IOException("Could not send authentication details.");
             }
@@ -117,8 +126,41 @@ public class SocketChatBackend implements ChatBackend {
             if (response == null) {
                 throw new IOException("Server closed the connection during authentication.");
             }
-            if (response.startsWith("ERREUR")) {
-                return false;
+            if (response.trim().startsWith("{")) {
+                AuthenticationProtocol.Response authResponse;
+                try {
+                    authResponse = AuthenticationProtocol.decodeResponse(response);
+                } catch (IOException e) {
+                    return LoginResult.failure(
+                            LoginStatus.SERVER_ERROR,
+                            "Unexpected authentication response.");
+                }
+                if (authResponse instanceof AuthenticationProtocol.Response.Failure failure) {
+                    LoginStatus status = switch (failure.code()) {
+                        case "UNKNOWN_EMAIL" -> LoginStatus.UNKNOWN_EMAIL;
+                        case "INCORRECT_PASSWORD" -> LoginStatus.INVALID_CREDENTIALS;
+                        case "ALREADY_CONNECTED" -> LoginStatus.SERVER_ERROR;
+                        default -> LoginStatus.SERVER_ERROR;
+                    };
+                    return LoginResult.failure(status, failure.message());
+                }
+                AuthenticationProtocol.Response.Success success =
+                        (AuthenticationProtocol.Response.Success) authResponse;
+                synchronized (lifecycleLock) {
+                    authenticatedUser = new AuthenticatedUser(
+                            success.id(), success.name(), success.email());
+                    currentUserName = success.name();
+                }
+            } else if (response.startsWith("ERREUR")) {
+                return LoginResult.failure(
+                        LoginStatus.INVALID_CREDENTIALS,
+                        "Email or password is incorrect.");
+            } else if (response.startsWith("Bienvenue ")) {
+                synchronized (lifecycleLock) {
+                    currentUserName = extractDisplayName(response, email);
+                }
+            } else {
+                throw new IOException("Malformed authentication response.");
             }
 
             candidateOutput.println(ChatProtocol.HELLO);
@@ -137,7 +179,9 @@ public class SocketChatBackend implements ChatBackend {
                 }
                 input = candidateInput;
                 output = candidateOutput;
-                currentUserName = extractDisplayName(response, email);
+                if (authenticatedUser == null) {
+                    authenticatedUser = null;
+                }
                 authenticated = true;
                 keepConnection = true;
             }
@@ -147,7 +191,7 @@ public class SocketChatBackend implements ChatBackend {
                     () -> readLoop(candidate, readerInput),
                     "chat-socket-reader");
             reader.start();
-            return true;
+            return LoginResult.success(authenticatedUser);
         } finally {
             if (!keepConnection) {
                 synchronized (lifecycleLock) {
@@ -163,6 +207,11 @@ public class SocketChatBackend implements ChatBackend {
     @Override
     public String getCurrentUserName() {
         return currentUserName;
+    }
+
+    @Override
+    public AuthenticatedUser getAuthenticatedUser() {
+        return authenticatedUser;
     }
 
     @Override

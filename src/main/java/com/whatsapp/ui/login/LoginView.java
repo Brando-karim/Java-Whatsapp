@@ -53,7 +53,12 @@ public class LoginView {
             Task<Boolean> loginTask = new Task<>() {
                 @Override
                 protected Boolean call() throws Exception {
-                    return backend.login(email, password);
+                    ChatBackend.LoginResult result =
+                            backend.loginWithResult(email, password);
+                    if (result.status() != ChatBackend.LoginStatus.SUCCESS) {
+                        throw new LoginFailure(result);
+                    }
+                    return true;
                 }
             };
 
@@ -69,7 +74,22 @@ public class LoginView {
 
             loginTask.setOnFailed(event -> {
                 loginInProgress = false;
-                errorLabel.setText("Impossible de contacter le serveur. Réessayez.");
+                Throwable failure = loginTask.getException();
+                if (failure instanceof LoginFailure loginFailure) {
+                    ChatBackend.LoginResult result = loginFailure.result();
+                    errorLabel.setText(switch (result.status()) {
+                        case UNKNOWN_EMAIL ->
+                                "Cet email n'est pas enregistré.";
+                        case INVALID_CREDENTIALS ->
+                                "Mot de passe incorrect.";
+                        case SERVER_ERROR ->
+                                "Le serveur a refusé la connexion.";
+                        case SUCCESS ->
+                                "Authentification inattendue.";
+                    });
+                } else {
+                    errorLabel.setText("Impossible de contacter le serveur. Réessayez.");
+                }
                 loginButton.setDisable(false);
             });
 
@@ -86,5 +106,18 @@ public class LoginView {
 
     public Parent getRoot() {
         return root;
+    }
+
+    private static final class LoginFailure extends RuntimeException {
+        private final ChatBackend.LoginResult result;
+
+        private LoginFailure(ChatBackend.LoginResult result) {
+            super("Login rejected.");
+            this.result = result;
+        }
+
+        private ChatBackend.LoginResult result() {
+            return result;
+        }
     }
 }

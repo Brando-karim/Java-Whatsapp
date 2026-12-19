@@ -1,5 +1,7 @@
 package com.whatsapp.ui.core;
 
+import com.whatsapp.model.AuthenticatedUser;
+
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CompletionStage;
@@ -12,6 +14,23 @@ import java.util.function.Consumer;
  */
 public interface ChatBackend extends AutoCloseable {
 
+    enum LoginStatus {
+        SUCCESS,
+        INVALID_CREDENTIALS,
+        UNKNOWN_EMAIL,
+        SERVER_ERROR
+    }
+
+    record LoginResult(LoginStatus status, AuthenticatedUser user, String message) {
+        public static LoginResult success(AuthenticatedUser user) {
+            return new LoginResult(LoginStatus.SUCCESS, user, null);
+        }
+
+        public static LoginResult failure(LoginStatus status, String message) {
+            return new LoginResult(status, null, message);
+        }
+    }
+
     /**
      * Attempts to log in with an email address and password.
      *
@@ -21,7 +40,18 @@ public interface ChatBackend extends AutoCloseable {
      */
     boolean login(String email, String password) throws IOException;
 
+    default LoginResult loginWithResult(String email, String password) throws IOException {
+        return login(email, password)
+                ? LoginResult.success(getAuthenticatedUser())
+                : LoginResult.failure(LoginStatus.INVALID_CREDENTIALS,
+                        "Email ou mot de passe incorrect.");
+    }
+
     String getCurrentUserName();
+
+    default AuthenticatedUser getAuthenticatedUser() {
+        return null;
+    }
 
     List<ContactItem> getContacts() throws IOException;
 

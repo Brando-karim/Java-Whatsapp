@@ -1,5 +1,6 @@
 package com.whatsapp.ui.core;
 
+import com.whatsapp.model.AuthenticatedUser;
 import com.whatsapp.model.MessageDeliveryStatus;
 
 import java.time.LocalDateTime;
@@ -22,6 +23,7 @@ public class MockChatBackend implements ChatBackend {
             ContactItem.mock("mock:0612345678", "Jean", false));
     private volatile Consumer<ChatMessage> listener;
     private String userName = "Moi";
+    private AuthenticatedUser authenticatedUser;
 
     public MockChatBackend() {
         history.computeIfAbsent("mock:0611221122", k -> new CopyOnWriteArrayList<>())
@@ -34,12 +36,18 @@ public class MockChatBackend implements ChatBackend {
             return false;
         }
         userName = email;
+        authenticatedUser = new AuthenticatedUser(1, email, email);
         return true;
     }
 
     @Override
     public String getCurrentUserName() {
         return userName;
+    }
+
+    @Override
+    public AuthenticatedUser getAuthenticatedUser() {
+        return authenticatedUser;
     }
 
     @Override

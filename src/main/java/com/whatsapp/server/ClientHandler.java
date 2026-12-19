@@ -8,6 +8,7 @@ import com.whatsapp.model.Message;
 import com.whatsapp.model.MessageDeliveryStatus;
 import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
+import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.ContactProtocol;
 
@@ -77,30 +78,71 @@ public class ClientHandler implements Runnable {
                         clientSocket.getOutputStream(), true, StandardCharsets.UTF_8)) {
             output = writer;
 
-            String email = input.readLine();
-            String password = input.readLine();
+            String firstAuthenticationLine = input.readLine();
+            String email;
+            String password;
+            boolean structuredAuthentication =
+                    firstAuthenticationLine != null
+                            && firstAuthenticationLine.trim().startsWith("{");
+            if (structuredAuthentication) {
+                AuthenticationProtocol.Request authRequest;
+                try {
+                    authRequest = AuthenticationProtocol.decodeRequest(firstAuthenticationLine);
+                } catch (IOException e) {
+                    sendMessage(AuthenticationProtocol.encodeError(
+                            "MALFORMED_REQUEST",
+                            "Malformed authentication request."));
+                    return;
+                }
+                email = authRequest.email();
+                password = authRequest.password();
+            } else {
+                email = firstAuthenticationLine;
+                password = input.readLine();
+            }
             if (email == null || password == null || email.isBlank() || password.isBlank()) {
-                sendMessage("ERREUR : Identifiants invalides.");
+                sendAuthenticationFailure(
+                        structuredAuthentication,
+                        "INVALID_CREDENTIALS",
+                        "Identifiants invalides.");
                 return;
             }
 
             utilisateur = utilisateurDAO.rechercherParEmail(email);
-            if (utilisateur == null || !utilisateur.getMotdepasse().equals(password)) {
-                sendMessage("ERREUR : Email ou mot de passe incorrect.");
+            if (utilisateur == null) {
+                sendAuthenticationFailure(
+                        structuredAuthentication,
+                        "UNKNOWN_EMAIL",
+                        "Cet email n'est pas enregistré.");
+                return;
+            }
+            if (!utilisateur.getMotdepasse().equals(password)) {
+                sendAuthenticationFailure(
+                        structuredAuthentication,
+                        "INCORRECT_PASSWORD",
+                        "Mot de passe incorrect.");
                 return;
             }
 
             userId = utilisateur.getId();
             username = utilisateur.getNom();
             if (!clientManager.addClient(userId, this)) {
-                sendMessage("ERREUR : Utilisateur déjà connecté.");
+                sendAuthenticationFailure(
+                        structuredAuthentication,
+                        "ALREADY_CONNECTED",
+                        "Utilisateur déjà connecté.");
                 return;
             }
 
             registered = true;
             utilisateur.setStatut(StatutUtilisateur.CONNECTE);
             utilisateurDAO.modifier(utilisateur);
-            sendMessage("Bienvenue " + username + " !");
+            if (structuredAuthentication) {
+                sendMessage(AuthenticationProtocol.encodeSuccess(
+                        userId, username, utilisateur.getEmail()));
+            } else {
+                sendMessage("Bienvenue " + username + " !");
+            }
             clientManager.broadcast(
                     "[INFO] " + username + " a rejoint le serveur.",
                     this);
@@ -391,6 +433,17 @@ public class ClientHandler implements Runnable {
 
     private void sendChatError(String requestId, String code, String message) {
         sendMessage(ChatProtocol.encodeError(requestId, code, message));
+    }
+
+    private void sendAuthenticationFailure(
+            boolean structuredAuthentication,
+            String code,
+            String message) {
+        if (structuredAuthentication) {
+            sendMessage(AuthenticationProtocol.encodeError(code, message));
+        } else {
+            sendMessage("ERREUR : " + message);
+        }
     }
 
     private static String extractRequestId(String command) {
