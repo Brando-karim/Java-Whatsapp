@@ -14,4 +14,5 @@ public interface IUtilisateurDAO {
     void supprimer(int id);
     Utilisateur rechercherParEmail(String email);
     List<ContactInfo> afficherContactsExcluant(int utilisateurId) throws SQLException;
+    ContactInfo rechercherContactExcluant(int utilisateurId, int contactId) throws SQLException;
 }

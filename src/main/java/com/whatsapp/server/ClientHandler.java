@@ -11,6 +11,7 @@ import com.whatsapp.model.Utilisateur;
 import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.ContactProtocol;
+import com.whatsapp.protocol.DataProtocol;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -152,6 +153,8 @@ public class ClientHandler implements Runnable {
                 if (ChatProtocol.HELLO.equals(command)) {
                     structuredProtocol = true;
                     sendMessage(ChatProtocol.READY);
+                } else if (DataProtocol.isJsonFrame(command)) {
+                    handleDataRequest(command);
                 } else if (command.equalsIgnoreCase("/contacts")) {
                     sendContacts();
                 } else if (command.equalsIgnoreCase("/users")) {
@@ -264,7 +267,6 @@ public class ClientHandler implements Runnable {
                     "A conversation with yourself does not exist.");
             return;
         }
-
         try {
             List<ChatMessageInfo> messages = messageDAO.historiquePrivee(
                     userId,
@@ -288,6 +290,89 @@ public class ClientHandler implements Runnable {
                     + e.getMessage());
             sendChatError(request.requestId(), "HISTORY_UNAVAILABLE",
                     "Conversation history could not be loaded.");
+        }
+    }
+
+    private void handleDataRequest(String command) {
+        DataProtocol.Request request;
+        try {
+            request = DataProtocol.decodeRequest(command);
+        } catch (IOException e) {
+            sendMessage(DataProtocol.encodeError(
+                    extractJsonRequestId(command),
+                    "MALFORMED_REQUEST",
+                    "Invalid contacts or history request."));
+            return;
+        }
+
+        if (request instanceof DataProtocol.ContactsRequest contactsRequest) {
+            try {
+                List<ContactInfo> contacts = utilisateurDAO.afficherContactsExcluant(userId);
+                synchronized (this) {
+                    if (!sendMessage(DataProtocol.encodeContactsBegin(
+                            contactsRequest.requestId()))) {
+                        return;
+                    }
+                    for (ContactInfo contact : contacts) {
+                        ContactInfo withStatus = new ContactInfo(
+                                contact.id(),
+                                contact.displayName(),
+                                clientManager.isConnected(contact.id()));
+                        if (!sendMessage(DataProtocol.encodeContact(
+                                contactsRequest.requestId(), withStatus))) {
+                            return;
+                        }
+                    }
+                    sendMessage(DataProtocol.encodeContactsEnd(contactsRequest.requestId()));
+                }
+            } catch (SQLException e) {
+                System.err.println("Unable to load contacts for user ID " + userId + ": "
+                        + e.getMessage());
+                sendMessage(DataProtocol.encodeError(
+                        contactsRequest.requestId(),
+                        "CONTACTS_UNAVAILABLE",
+                        "Contacts could not be loaded."));
+            }
+            return;
+        }
+
+        DataProtocol.HistoryRequest historyRequest = (DataProtocol.HistoryRequest) request;
+        try {
+            if (utilisateurDAO.rechercherContactExcluant(
+                    userId, historyRequest.contactId()) == null) {
+                sendMessage(DataProtocol.encodeError(
+                        historyRequest.requestId(),
+                        "INVALID_CONTACT",
+                        "The selected contact does not exist."));
+                return;
+            }
+            List<ChatMessageInfo> messages = messageDAO.historiquePrivee(
+                    userId,
+                    historyRequest.contactId(),
+                    historyRequest.limit());
+            synchronized (this) {
+                if (!sendMessage(DataProtocol.encodeHistoryBegin(
+                        historyRequest.requestId(), historyRequest.contactId()))) {
+                    return;
+                }
+                for (ChatMessageInfo message : messages) {
+                    if (!sendMessage(DataProtocol.encodeHistoryItem(
+                            historyRequest.requestId(),
+                            historyRequest.contactId(),
+                            message))) {
+                        return;
+                    }
+                }
+                sendMessage(DataProtocol.encodeHistoryEnd(
+                        historyRequest.requestId(), historyRequest.contactId()));
+            }
+        } catch (SQLException e) {
+            System.err.println("Could not load history for user ID " + userId + ": "
+                    + e.getMessage());
+            sendMessage(DataProtocol.encodeError(
+                    historyRequest.requestId(),
+                    "HISTORY_UNAVAILABLE",
+                    "Conversation history could not be loaded."));
         }
     }
 
@@ -452,6 +537,18 @@ public class ClientHandler implements Runnable {
             return parts[1];
         }
         return UUID.randomUUID().toString();
+    }
+
+    private static String extractJsonRequestId(String command) {
+        try {
+            String value = new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readTree(command)
+                    .path("requestId")
+                    .asText();
+            return value.matches("[A-Za-z0-9-]{1,64}") ? value : UUID.randomUUID().toString();
+        } catch (IOException | RuntimeException e) {
+            return UUID.randomUUID().toString();
+        }
     }
 
     private record DeliveryResult(boolean socketDelivered, boolean statusPersisted) {

@@ -5,6 +5,7 @@ import com.whatsapp.model.ContactInfo;
 import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.ContactProtocol;
+import com.whatsapp.protocol.DataProtocol;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -218,15 +219,16 @@ public class SocketChatBackend implements ChatBackend {
     public List<ContactItem> getContacts() throws IOException {
         synchronized (contactsRequestLock) {
             ensureAuthenticated();
-            CompletableFuture<List<ContactItem>> response = new CompletableFuture<>();
-            contactsPending = response;
-            writeLine("/contacts").whenComplete((ignored, failure) -> {
+            String requestId = newRequestId();
+            ContactsPending pending = new ContactsPending();
+            registerPending(requestId, pending);
+            writeLine(DataProtocol.encodeContactsRequest(requestId)).whenComplete((ignored, failure) -> {
                 if (failure != null) {
-                    response.completeExceptionally(asIOException(failure));
+                    failPending(requestId, asIOException(failure));
                 }
             });
             try {
-                return response.get(RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return pending.future.get(RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("Interrupted while waiting for contacts.", e);
@@ -234,8 +236,6 @@ public class SocketChatBackend implements ChatBackend {
                 throw new IOException("Timed out waiting for contacts.", e);
             } catch (ExecutionException e) {
                 throw asIOException(e.getCause());
-            } finally {
-                contactsPending = null;
             }
         }
     }
@@ -254,7 +254,7 @@ public class SocketChatBackend implements ChatBackend {
         String requestId = newRequestId();
         HistoryPending pending = new HistoryPending(contact.userId());
         registerPending(requestId, pending);
-        writeLine(ChatProtocol.encodeHistoryRequest(
+        writeLine(DataProtocol.encodeHistoryRequest(
                 requestId, contact.userId(), HISTORY_LIMIT))
                 .whenComplete((ignored, failure) -> {
                     if (failure != null) {
@@ -383,6 +383,10 @@ public class SocketChatBackend implements ChatBackend {
         try {
             String line;
             while ((line = reader.readLine()) != null) {
+                if (DataProtocol.isJsonFrame(line)) {
+                    handleDataResponse(DataProtocol.decodeResponse(line));
+                    continue;
+                }
                 if (contactFrame != null || ContactProtocol.BEGIN_MARKER.equals(line)) {
                     if (contactFrame == null) {
                         contactFrame = new ContactFrame();
@@ -419,6 +423,104 @@ public class SocketChatBackend implements ChatBackend {
             }
             handleDisconnect(source, failure);
         }
+    }
+
+    private void handleDataResponse(DataProtocol.Response response) throws IOException {
+        PendingRequest request = pendingRequests.get(response.requestId());
+        if (request == null) {
+            return;
+        }
+        if (response instanceof DataProtocol.ErrorResponse error) {
+            if (pendingRequests.remove(response.requestId(), request)) {
+                request.fail(new IOException(error.code() + ": " + error.message()));
+            }
+            return;
+        }
+        if (response instanceof DataProtocol.ContactsBegin) {
+            if (!(request instanceof ContactsPending contacts) || contacts.started) {
+                throw new IOException("Unexpected contacts response.");
+            }
+            contacts.started = true;
+            return;
+        }
+        if (response instanceof DataProtocol.ContactItemResponse contactItem) {
+            if (!(request instanceof ContactsPending contacts) || !contacts.started) {
+                throw new IOException("Unexpected contact record.");
+            }
+            ContactInfo contact = contactItem.contact();
+            int currentUserId = authenticatedUser == null ? -1 : authenticatedUser.id();
+            if (contact.id() == currentUserId || !contacts.contactIds.add(contact.id())) {
+                    throw new IOException("Invalid or duplicate contact in response.");
+            }
+            contacts.contacts.add(ContactItem.serverUser(
+                    contact.id(), contact.displayName(), contact.online()));
+            return;
+        }
+        if (response instanceof DataProtocol.ContactsEnd) {
+            if (!(request instanceof ContactsPending contacts) || !contacts.started) {
+                throw new IOException("Unexpected contacts end frame.");
+            }
+            if (pendingRequests.remove(response.requestId(), request)) {
+                contacts.future.complete(List.copyOf(contacts.contacts));
+            }
+            return;
+        }
+        if (response instanceof DataProtocol.HistoryBegin historyBegin) {
+            if (!(request instanceof HistoryPending history)
+                    || history.peerId != historyBegin.contactId()
+                    || history.started) {
+                throw new IOException("Unexpected history response.");
+            }
+            history.started = true;
+            return;
+        }
+        if (response instanceof DataProtocol.HistoryItemResponse historyItem) {
+            if (!(request instanceof HistoryPending history)
+                    || !history.started
+                    || history.peerId != historyItem.contactId()) {
+                throw new IOException("Unexpected history item.");
+            }
+            DataProtocol.HistoryMessage message = historyItem.message();
+            int currentUserId = authenticatedUser == null ? -1 : authenticatedUser.id();
+            boolean validParticipants =
+                    (message.senderId() == currentUserId
+                            && message.recipientId() == history.peerId)
+                    || (message.senderId() == history.peerId
+                            && message.recipientId() == currentUserId);
+            if (!validParticipants || message.id() <= 0
+                    || (history.previousTime != null
+                            && (message.sentAt().isBefore(history.previousTime)
+                                || (message.sentAt().equals(history.previousTime)
+                                    && message.id() < history.previousIdAtTime)))) {
+                throw new IOException("Invalid or out-of-order history message.");
+            }
+            history.previousTime = message.sentAt();
+            history.previousIdAtTime = message.id();
+            history.messages.add(new ChatMessage(
+                    userContactKey(history.peerId),
+                    history.peerId,
+                    message.id(),
+                    message.senderId(),
+                    message.recipientId(),
+                    message.content(),
+                    message.sentAt(),
+                    message.senderId() == currentUserId,
+                    message.read(),
+                    message.deliveryStatus()));
+            return;
+        }
+        if (response instanceof DataProtocol.HistoryEnd historyEnd) {
+            if (!(request instanceof HistoryPending history)
+                    || !history.started
+                    || history.peerId != historyEnd.contactId()) {
+                throw new IOException("Unexpected history end frame.");
+            }
+            if (pendingRequests.remove(response.requestId(), request)) {
+                history.future.complete(List.copyOf(history.messages));
+            }
+            return;
+        }
+        throw new IOException("Unsupported data response.");
     }
 
     private void completeContacts(ContactFrame frame) {
@@ -755,11 +857,30 @@ public class SocketChatBackend implements ChatBackend {
         }
     }
 
+    private static final class ContactsPending implements PendingRequest {
+        private final CompletableFuture<List<ContactItem>> future = new CompletableFuture<>();
+        private final List<ContactItem> contacts = new ArrayList<>();
+        private final Set<Integer> contactIds = new HashSet<>();
+        private boolean started;
+
+        @Override
+        public CompletableFuture<List<ContactItem>> future() {
+            return future;
+        }
+
+        @Override
+        public void fail(IOException failure) {
+            future.completeExceptionally(failure);
+        }
+    }
+
     private static final class HistoryPending implements PendingRequest {
         private final int peerId;
         private final CompletableFuture<List<ChatMessage>> future = new CompletableFuture<>();
         private final List<ChatMessage> messages = new ArrayList<>();
         private boolean started;
+        private LocalDateTime previousTime;
+        private int previousIdAtTime;
 
         private HistoryPending(int peerId) {
             this.peerId = peerId;

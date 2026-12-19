@@ -194,6 +194,30 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
         return contacts;
     }
 
+    @Override
+    public ContactInfo rechercherContactExcluant(int utilisateurId, int contactId)
+            throws SQLException {
+        if (utilisateurId <= 0 || contactId <= 0 || utilisateurId == contactId) {
+            return null;
+        }
+        String sql = "SELECT id, nom FROM utilisateur WHERE id = ? AND id <> ?";
+        try (Connection con = DatabaseConnection.seConnecter()) {
+            if (con == null) {
+                throw new SQLException("Unable to connect to the contacts database.");
+            }
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+                ps.setInt(1, contactId);
+                ps.setInt(2, utilisateurId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    return new ContactInfo(rs.getInt("id"), rs.getString("nom"), false);
+                }
+            }
+        }
+    }
+
     // Transforme une ligne de la table en objet Utilisateur.
     private Utilisateur creerUtilisateur(ResultSet rs) throws Exception {
         int id = rs.getInt("id");

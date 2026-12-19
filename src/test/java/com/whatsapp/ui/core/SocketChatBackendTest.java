@@ -1,9 +1,9 @@
 package com.whatsapp.ui.core;
 
 import com.whatsapp.model.ContactInfo;
-import com.whatsapp.protocol.ContactProtocol;
 import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.AuthenticationProtocol;
+import com.whatsapp.protocol.DataProtocol;
 import com.whatsapp.model.AuthenticatedUser;
 import org.junit.jupiter.api.Test;
 
@@ -86,22 +86,22 @@ class SocketChatBackendTest {
 
     @Test
     void retrievesServerContactsWithStableIdsAndOnlineStates() throws Exception {
-        List<String> rows = List.of(
-                ContactProtocol.encode(new ContactInfo(2, "Bob", true)),
-                ContactProtocol.encode(new ContactInfo(3, "Zoë|李\n", false)));
-        try (ContactsServer server = new ContactsServer(rows);
+        List<ContactInfo> contacts = List.of(
+                new ContactInfo(2, "Bob", true),
+                new ContactInfo(3, "Zoë|李\n", false));
+        try (ContactsServer server = new ContactsServer(contacts);
              SocketChatBackend backend = new SocketChatBackend("localhost", server.port())) {
             assertTrue(backend.login("alice@example.com", "secret"));
-            List<ContactItem> contacts = backend.getContacts();
+            List<ContactItem> contactItems = backend.getContacts();
 
-            assertEquals(2, contacts.size());
-            assertEquals(2, contacts.get(0).userId());
-            assertEquals("Bob", contacts.get(0).name());
-            assertTrue(contacts.get(0).online());
-            assertEquals(3, contacts.get(1).userId());
-            assertEquals("Zoë|李\n", contacts.get(1).name());
-            assertFalse(contacts.get(1).online());
-            assertTrue(contacts.stream().noneMatch(contact -> contact.userId() == 1));
+            assertEquals(2, contactItems.size());
+            assertEquals(2, contactItems.get(0).userId());
+            assertEquals("Bob", contactItems.get(0).name());
+            assertTrue(contactItems.get(0).online());
+            assertEquals(3, contactItems.get(1).userId());
+            assertEquals("Zoë|李\n", contactItems.get(1).name());
+            assertFalse(contactItems.get(1).online());
+            assertTrue(contactItems.stream().noneMatch(contact -> contact.userId() == 1));
             assertTrue(backend.isMessagingEnabled());
 
             backend.close();
@@ -111,7 +111,7 @@ class SocketChatBackendTest {
     }
 
     @Test
-    void emptyContactFrameReturnsEmptyList() throws Exception {
+    void emptyContactsResponseReturnsEmptyList() throws Exception {
         try (ContactsServer server = new ContactsServer(List.of());
              SocketChatBackend backend = new SocketChatBackend("localhost", server.port())) {
             assertTrue(backend.login("alice@example.com", "secret"));
@@ -120,13 +120,12 @@ class SocketChatBackendTest {
     }
 
     @Test
-    void malformedContactFrameFailsWithoutLeakingCredentials() throws Exception {
-        try (ContactsServer server = new ContactsServer(
-                List.of("CONTACT|not-an-id|ONLINE|Qm9i"));
+    void malformedContactsJsonFailsWithoutLeakingCredentials() throws Exception {
+        try (ContactsServer server = new ContactsServer("{");
              SocketChatBackend backend = new SocketChatBackend("localhost", server.port())) {
             assertTrue(backend.login("alice@example.com", "secret"));
             IOException error = assertThrows(IOException.class, backend::getContacts);
-            assertTrue(error.getMessage().contains("malformed"));
+            assertTrue(error.getMessage().toLowerCase().contains("malformed"));
             assertFalse(error.getMessage().contains("secret"));
         }
     }
@@ -232,9 +231,25 @@ class SocketChatBackendTest {
         private final ExecutorService executor = Executors.newSingleThreadExecutor();
         private final Future<AuthExchange> exchange;
 
-        private ContactsServer(List<String> rows) throws IOException {
+        private final List<ContactInfo> contacts;
+        private final String rawResponse;
+
+        private ContactsServer(List<ContactInfo> contacts) throws IOException {
+            this.contacts = contacts;
+            this.rawResponse = null;
             serverSocket = new ServerSocket(0);
-            exchange = executor.submit(() -> {
+            exchange = createExchange();
+        }
+
+        private ContactsServer(String rawResponse) throws IOException {
+            this.contacts = List.of();
+            this.rawResponse = rawResponse;
+            serverSocket = new ServerSocket(0);
+            exchange = createExchange();
+        }
+
+        private Future<AuthExchange> createExchange() {
+            return executor.submit(() -> {
                 try (Socket client = serverSocket.accept();
                      BufferedReader input = new BufferedReader(
                              new InputStreamReader(client.getInputStream()));
@@ -257,14 +272,22 @@ class SocketChatBackendTest {
                         throw new IOException("Expected chat protocol handshake.");
                     }
                     output.println(ChatProtocol.READY);
-                    if (!"/contacts".equals(input.readLine())) {
-                        throw new IOException("Expected /contacts request.");
+                    DataProtocol.Request request = DataProtocol.decodeRequest(input.readLine());
+                    if (!(request instanceof DataProtocol.ContactsRequest contactsRequest)) {
+                        throw new IOException("Expected contacts request.");
                     }
-                    output.println(ContactProtocol.BEGIN_MARKER);
-                    for (String row : rows) {
-                        output.println(row);
+                    if (rawResponse != null) {
+                        output.println(rawResponse);
+                    } else {
+                        output.println(DataProtocol.encodeContactsBegin(
+                                contactsRequest.requestId()));
+                        for (ContactInfo contact : contacts) {
+                            output.println(DataProtocol.encodeContact(
+                                    contactsRequest.requestId(), contact));
+                        }
+                        output.println(DataProtocol.encodeContactsEnd(
+                                contactsRequest.requestId()));
                     }
-                    output.println(ContactProtocol.END_MARKER);
                     return new AuthExchange(email, password, "exit".equals(input.readLine()));
                 }
             });

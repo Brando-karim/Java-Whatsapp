@@ -4,6 +4,8 @@ import com.whatsapp.DAO.CreationTables;
 import com.whatsapp.DAO.DatabaseConnection;
 import com.whatsapp.DAO.MessageDAOImpl;
 import com.whatsapp.protocol.AuthenticationProtocol;
+import com.whatsapp.protocol.ChatProtocol;
+import com.whatsapp.protocol.DataProtocol;
 import com.whatsapp.DAO.UtilisateurDAOImpl;
 import com.whatsapp.model.MessageDeliveryStatus;
 import com.whatsapp.model.StatutUtilisateur;
@@ -36,6 +38,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
@@ -246,6 +249,64 @@ class ClientHandlerIntegrationTest {
 
         bobBackend.close();
         aliceBackend.close();
+    }
+
+    @Test
+    void historyIsEmptyForNewConversationAndRejectsUnknownContact() throws Exception {
+        SocketChatBackend aliceBackend = login(alice);
+        ContactItem bobContact = onlyContact(aliceBackend, bob.getId(), "Bob", false);
+
+        assertTrue(aliceBackend.getHistory(bobContact)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS).isEmpty());
+
+        ContactItem unknownContact = ContactItem.serverUser(999_999, "Unknown", false);
+        java.util.concurrent.ExecutionException error = assertThrows(
+                java.util.concurrent.ExecutionException.class,
+                () -> aliceBackend.getHistory(unknownContact)
+                        .toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertTrue(error.getCause().getMessage().contains("INVALID_CONTACT"));
+    }
+
+    @Test
+    void historyCannotExposeAnotherUsersConversation() throws Exception {
+        Utilisateur charlie = new Utilisateur(
+                0, "Charlie", "charlie@example.test", "charlie-test-secret",
+                StatutUtilisateur.DECONNECTE);
+        new UtilisateurDAOImpl().ajouter(charlie);
+        new MessageDAOImpl().enregistrerMessagePrive(
+                alice.getId(), bob.getId(), "private-alice-bob", "Alice and Bob only");
+
+        SocketChatBackend charlieBackend = login(charlie);
+        List<ContactItem> contacts = charlieBackend.getContacts();
+        assertEquals(2, contacts.size());
+        assertTrue(contacts.stream().noneMatch(contact -> contact.userId() == charlie.getId()));
+
+        ContactItem forgedAlice = ContactItem.serverUser(alice.getId(), "Alice", false);
+        assertTrue(charlieBackend.getHistory(forgedAlice)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS).isEmpty());
+    }
+
+    @Test
+    void malformedStructuredHistoryRequestReturnsJsonError() throws Exception {
+        try (Socket console = new Socket("localhost", port);
+             var input = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(console.getInputStream()));
+             var output = new java.io.PrintWriter(console.getOutputStream(), true)) {
+            output.println(AuthenticationProtocol.encodeRequest(
+                    alice.getEmail(), "alice-test-secret"));
+            AuthenticationProtocol.Response auth =
+                    AuthenticationProtocol.decodeResponse(input.readLine());
+            assertTrue(auth instanceof AuthenticationProtocol.Response.Success);
+            output.println(ChatProtocol.HELLO);
+            assertEquals(ChatProtocol.READY, input.readLine());
+
+            output.println("{\"type\":\"HISTORY_REQUEST\","
+                    + "\"requestId\":\"malformed-1\",\"contactId\":0,\"limit\":500}");
+            DataProtocol.Response response = DataProtocol.decodeResponse(input.readLine());
+            assertTrue(response instanceof DataProtocol.ErrorResponse);
+            assertEquals("MALFORMED_REQUEST",
+                    ((DataProtocol.ErrorResponse) response).code());
+        }
     }
 
     @Test

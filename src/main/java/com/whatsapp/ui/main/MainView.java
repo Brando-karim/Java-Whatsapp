@@ -39,6 +39,7 @@ public class MainView {
     private final Label contactsPlaceholder = new Label("Chargement des contacts...");
     private final Set<Integer> visibleMessageIds = new HashSet<>();
     private ContactItem selected;
+    private Label emptyHistoryLabel;
 
     public MainView(ChatBackend backend) {
         this.backend = backend;
@@ -153,6 +154,7 @@ public class MainView {
         selected = contact;
         chatTitle.setText(contact.name());
         messagesBox.getChildren().clear();
+        emptyHistoryLabel = null;
         visibleMessageIds.clear();
 
         if (!backend.isMessagingEnabled()) {
@@ -173,6 +175,10 @@ public class MainView {
                     if (failure != null) {
                         messagesBox.getChildren().add(
                                 new Label("Impossible de charger l'historique."));
+                    } else if (history.isEmpty()) {
+                        emptyHistoryLabel =
+                                new Label("Aucun message dans cette conversation.");
+                        messagesBox.getChildren().add(emptyHistoryLabel);
                     } else {
                         for (ChatMessage message : history) {
                             addMessage(message);
@@ -229,6 +235,10 @@ public class MainView {
     private boolean addMessage(ChatMessage message) {
         if (message.messageId() > 0 && !visibleMessageIds.add(message.messageId())) {
             return false;
+        }
+        if (emptyHistoryLabel != null) {
+            messagesBox.getChildren().remove(emptyHistoryLabel);
+            emptyHistoryLabel = null;
         }
         messagesBox.getChildren().add(MessageBubble.create(message));
         return true;
