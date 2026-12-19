@@ -29,9 +29,11 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -39,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -449,6 +452,131 @@ class ClientHandlerIntegrationTest {
                 onlyContact(bobBackend, alice.getId(), "Alice", false))
                 .toCompletableFuture().get(3, TimeUnit.SECONDS);
         assertEquals("legacy hello", history.getFirst().text());
+    }
+
+    @Test
+    void disconnectingClientsOnlyRemovesTheirOwnRegistryEntries() throws Exception {
+        SocketChatBackend aliceBackend = login(alice);
+        SocketChatBackend bobBackend = login(bob);
+        ClientHandler activeBob = clientManager.getClient(bob.getId());
+
+        try (Socket staleSocket = new Socket()) {
+            assertFalse(clientManager.removeClient(
+                    bob.getId(), new ClientHandler(staleSocket, clientManager)));
+        }
+        assertSame(activeBob, clientManager.getClient(bob.getId()));
+
+        aliceBackend.close();
+        aliceBackend.close();
+        assertTrue(waitForDisconnect(alice.getId()));
+        assertNull(clientManager.getClient(alice.getId()));
+        assertSame(activeBob, clientManager.getClient(bob.getId()));
+
+        bobBackend.close();
+        assertTrue(waitForDisconnect(bob.getId()));
+        assertEquals(0, clientManager.getConnectedClientsCount());
+    }
+
+    @Test
+    void unexpectedSocketClosureCleansUpOnlyThatClient() throws Exception {
+        SocketChatBackend bobBackend = login(bob);
+        try (Socket rawAlice = new Socket("localhost", port);
+             var input = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(rawAlice.getInputStream()));
+             var output = new java.io.PrintWriter(rawAlice.getOutputStream(), true)) {
+            output.println(AuthenticationProtocol.encodeRequest(
+                    alice.getEmail(), "alice-test-secret"));
+            assertTrue(AuthenticationProtocol.decodeResponse(input.readLine())
+                    instanceof AuthenticationProtocol.Response.Success);
+            output.println(ChatProtocol.HELLO);
+            assertEquals(ChatProtocol.READY, input.readLine());
+            output.println(ChatProtocol.JSON_HELLO);
+            assertEquals(ChatProtocol.JSON_READY, input.readLine());
+            assertTrue(clientManager.isConnected(alice.getId()));
+
+            rawAlice.setSoLinger(true, 0);
+            rawAlice.close();
+        }
+
+        assertTrue(waitForDisconnect(alice.getId()));
+        assertNull(clientManager.getClient(alice.getId()));
+        assertTrue(clientManager.isConnected(bob.getId()));
+        assertEquals(1, clientManager.getConnectedClientsCount());
+        bobBackend.close();
+        assertTrue(waitForDisconnect(bob.getId()));
+    }
+
+    @Test
+    void replacementRegistrationWaitsForPriorStatusUpdate() throws Exception {
+        UtilisateurDAOImpl users = new UtilisateurDAOImpl();
+        CountDownLatch allowOldStatusUpdate = new CountDownLatch(1);
+        try (Socket oldSocket = new Socket();
+             Socket replacementSocket = new Socket()) {
+            ClientHandler oldHandler = new ClientHandler(oldSocket, clientManager);
+            ClientHandler replacementHandler =
+                    new ClientHandler(replacementSocket, clientManager);
+            assertTrue(clientManager.addClient(alice.getId(), oldHandler, () ->
+                    updateUserStatus(users, alice.getId(), StatutUtilisateur.CONNECTE)));
+
+            CountDownLatch oldStatusUpdateStarted = new CountDownLatch(1);
+            CountDownLatch replacementAttemptStarted = new CountDownLatch(1);
+            CountDownLatch replacementStatusUpdated = new CountDownLatch(1);
+
+            Future<Boolean> oldDisconnect = handlers.submit(() ->
+                    clientManager.removeClient(alice.getId(), oldHandler, () -> {
+                        oldStatusUpdateStarted.countDown();
+                        awaitLatch(allowOldStatusUpdate);
+                        updateUserStatus(users, alice.getId(), StatutUtilisateur.DECONNECTE);
+                    }));
+            assertTrue(oldStatusUpdateStarted.await(2, TimeUnit.SECONDS));
+
+            Future<Boolean> replacement = handlers.submit(() -> {
+                replacementAttemptStarted.countDown();
+                return clientManager.addClient(alice.getId(), replacementHandler, () -> {
+                    updateUserStatus(users, alice.getId(), StatutUtilisateur.CONNECTE);
+                    replacementStatusUpdated.countDown();
+                });
+            });
+            assertTrue(replacementAttemptStarted.await(2, TimeUnit.SECONDS));
+            assertFalse(replacementStatusUpdated.await(100, TimeUnit.MILLISECONDS),
+                    "Replacement status must wait for the prior disconnect status update.");
+
+            allowOldStatusUpdate.countDown();
+            assertTrue(oldDisconnect.get(2, TimeUnit.SECONDS));
+            assertTrue(replacement.get(2, TimeUnit.SECONDS));
+            assertTrue(replacementStatusUpdated.await(2, TimeUnit.SECONDS));
+            assertSame(replacementHandler, clientManager.getClient(alice.getId()));
+            assertEquals(
+                    StatutUtilisateur.CONNECTE,
+                    users.rechercher(alice.getId()).getStatut());
+
+            assertTrue(clientManager.removeClient(alice.getId(), replacementHandler, () ->
+                    updateUserStatus(users, alice.getId(), StatutUtilisateur.DECONNECTE)));
+        } finally {
+            allowOldStatusUpdate.countDown();
+        }
+    }
+
+    private static void updateUserStatus(
+            UtilisateurDAOImpl users,
+            int userId,
+            StatutUtilisateur status) {
+        try {
+            users.modifierStatut(userId, status);
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException("Could not update test account status.", e);
+        }
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            if (!latch.await(3, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Test did not release a status transition.");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     private SocketChatBackend login(Utilisateur user) throws Exception {

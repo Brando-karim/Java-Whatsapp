@@ -17,23 +17,33 @@ import javafx.stage.Stage;
 public class UiApp extends Application {
 
     private ChatBackend backend;
+    private MainView mainView;
 
     @Override
     public void start(Stage stage) {
         backend = new SocketChatBackend();
-
-        LoginView login = new LoginView(backend, () -> showMain(stage, backend));
-        Scene scene = new Scene(login.getRoot(), 360, 420);
-        Styles.apply(scene);
-
-        stage.setTitle("WhatsApp - Connexion");
-        stage.setScene(scene);
+        showLogin(stage);
         stage.show();
     }
 
-    private void showMain(Stage stage, ChatBackend backend) {
-        MainView main = new MainView(backend);
-        Scene scene = new Scene(main.getRoot(), 900, 600);
+    private void showLogin(Stage stage) {
+        if (mainView != null) {
+            mainView.dispose();
+            mainView = null;
+        }
+        LoginView login = new LoginView(backend, () -> showMain(stage));
+        Scene scene = new Scene(login.getRoot(), 360, 420);
+        Styles.apply(scene);
+        stage.setTitle("WhatsApp - Connexion");
+        stage.setScene(scene);
+    }
+
+    private void showMain(Stage stage) {
+        if (mainView != null) {
+            mainView.dispose();
+        }
+        mainView = new MainView(backend, () -> showLogin(stage));
+        Scene scene = new Scene(mainView.getRoot(), 900, 600);
         Styles.apply(scene);
 
         stage.setTitle("WhatsApp - " + backend.getCurrentUserName());
@@ -43,8 +53,13 @@ public class UiApp extends Application {
 
     @Override
     public void stop() throws IOException {
+        if (mainView != null) {
+            mainView.dispose();
+            mainView = null;
+        }
         if (backend != null) {
             backend.close();
+            backend = null;
         }
     }
 }

@@ -22,12 +22,15 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -47,12 +50,14 @@ class SocketChatBackendTest {
                 assertFalse(server.exchange.isDone());
             } finally {
                 backend.close();
+                backend.close();
             }
 
             AuthExchange exchange = server.exchange.get(2, TimeUnit.SECONDS);
             assertEquals("alice@example.com", exchange.email());
             assertEquals("secret", exchange.password());
             assertTrue(exchange.clientDisconnected());
+            awaitSocketThreadsStop();
         }
     }
 
@@ -162,6 +167,129 @@ class SocketChatBackendTest {
     }
 
     @Test
+    void closeFailsPendingRequestsAndStopsSocketThreadsWithoutWaitingForServer() throws Exception {
+        try (InterleavedServer server = new InterleavedServer();
+             SocketChatBackend backend = new SocketChatBackend("localhost", server.port());
+             ExecutorService requests = Executors.newSingleThreadExecutor()) {
+            BlockingQueue<ChatMessage> incoming = new LinkedBlockingQueue<>();
+            backend.setOnMessageReceived(incoming::add);
+            assertTrue(backend.login("alice@example.com", "secret"));
+            Future<List<ContactItem>> contacts = requests.submit(backend::getContacts);
+            assertNotNull(incoming.poll(2, TimeUnit.SECONDS));
+
+            long start = System.nanoTime();
+            backend.close();
+            long closeMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue(closeMillis < 500, "Backend close should not wait on a network request.");
+            java.util.concurrent.ExecutionException failure = assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> contacts.get(2, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof IOException);
+            assertFalse(backend.isMessagingEnabled());
+            assertNull(backend.getAuthenticatedUser());
+
+            server.releaseContactsResponse.countDown();
+            server.exchange.get(2, TimeUnit.SECONDS);
+            backend.close();
+        }
+        awaitSocketThreadsStop();
+    }
+
+    @Test
+    void unexpectedDisconnectFailsPendingWorkAndAllowsFreshAuthentication() throws Exception {
+        try (DisconnectReconnectServer server = new DisconnectReconnectServer();
+             SocketChatBackend backend = new SocketChatBackend("localhost", server.port());
+             ExecutorService requests = Executors.newSingleThreadExecutor()) {
+            BlockingQueue<ChatMessage> incoming = new LinkedBlockingQueue<>();
+            CountDownLatch connectionLost = new CountDownLatch(1);
+            AtomicInteger connectionLosses = new AtomicInteger();
+            backend.setOnMessageReceived(incoming::add);
+            backend.setOnConnectionLost(error -> {
+                connectionLosses.incrementAndGet();
+                connectionLost.countDown();
+            });
+            assertTrue(backend.login("alice@example.com", "secret"));
+
+            Future<List<ContactItem>> contacts = requests.submit(backend::getContacts);
+            ChatMessage deliveredBeforeDisconnect = incoming.poll(2, TimeUnit.SECONDS);
+            assertNotNull(deliveredBeforeDisconnect);
+            assertEquals("before disconnect", deliveredBeforeDisconnect.text());
+            assertTrue(connectionLost.await(2, TimeUnit.SECONDS));
+            java.util.concurrent.ExecutionException failure = assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> contacts.get(2, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof IOException);
+            assertFalse(backend.isMessagingEnabled());
+            assertNull(backend.getAuthenticatedUser());
+
+            assertTrue(backend.login("alice@example.com", "secret"));
+            assertEquals(1, backend.getAuthenticatedUser().id());
+            assertTrue(backend.isMessagingEnabled());
+            backend.close();
+            assertTrue(server.secondClientClosed.get(2, TimeUnit.SECONDS));
+            assertEquals(1, connectionLosses.get());
+        }
+        awaitSocketThreadsStop();
+    }
+
+    @Test
+    void staleDisconnectCleanupCannotFailOrNotifyReplacementSession() throws Exception {
+        CountDownLatch oldCleanupPaused = new CountDownLatch(1);
+        CountDownLatch resumeOldCleanup = new CountDownLatch(1);
+        try (SessionRaceServer server = new SessionRaceServer();
+             SocketChatBackend backend = new SocketChatBackend(
+                     "localhost",
+                     server.port(),
+                     () -> {
+                         oldCleanupPaused.countDown();
+                         try {
+                             if (!resumeOldCleanup.await(3, TimeUnit.SECONDS)) {
+                                 throw new IllegalStateException(
+                                         "Test did not resume old-session cleanup.");
+                             }
+                         } catch (InterruptedException e) {
+                             Thread.currentThread().interrupt();
+                             throw new IllegalStateException(e);
+                         }
+                     });
+             ExecutorService requests = Executors.newSingleThreadExecutor()) {
+            AtomicInteger oldSessionNotifications = new AtomicInteger();
+            AtomicInteger newSessionNotifications = new AtomicInteger();
+            backend.setOnConnectionLost(error -> oldSessionNotifications.incrementAndGet());
+            assertTrue(backend.login("alice@example.com", "secret"));
+
+            CompletionStage<List<ChatMessage>> oldHistory = backend.getHistory(
+                    ContactItem.serverUser(2, "Bob", false));
+            assertTrue(server.firstRequestReceived.await(2, TimeUnit.SECONDS));
+            assertTrue(oldCleanupPaused.await(2, TimeUnit.SECONDS));
+
+            assertTrue(backend.login("alice@example.com", "secret"));
+            backend.setOnConnectionLost(
+                    error -> newSessionNotifications.incrementAndGet());
+            Future<List<ContactItem>> newContacts =
+                    requests.submit(backend::getContacts);
+            assertTrue(server.secondRequestReceived.await(2, TimeUnit.SECONDS));
+
+            resumeOldCleanup.countDown();
+            assertTrue(newContacts.get(2, TimeUnit.SECONDS).isEmpty());
+            java.util.concurrent.ExecutionException oldFailure = assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> oldHistory.toCompletableFuture().get(2, TimeUnit.SECONDS));
+            assertTrue(oldFailure.getCause() instanceof IOException);
+            assertEquals(1, oldSessionNotifications.get());
+            assertEquals(0, newSessionNotifications.get());
+            assertTrue(backend.isMessagingEnabled());
+            assertEquals(1, backend.getAuthenticatedUser().id());
+
+            backend.close();
+            assertTrue(server.secondClientClosed.get(2, TimeUnit.SECONDS));
+        } finally {
+            resumeOldCleanup.countDown();
+        }
+        awaitSocketThreadsStop();
+    }
+
+    @Test
     void malformedAuthenticationResponseReturnsServerErrorWithoutLeakingCredentials()
             throws Exception {
         try (AuthServer server = new AuthServer("{not-json");
@@ -193,6 +321,26 @@ class SocketChatBackendTest {
     }
 
     private record AuthExchange(String email, String password, boolean clientDisconnected) {
+    }
+
+    private static boolean clientClosed(BufferedReader input) throws IOException {
+        String finalCommand = input.readLine();
+        return finalCommand == null || "exit".equals(finalCommand);
+    }
+
+    private static void awaitSocketThreadsStop() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (hasSocketThreads() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertFalse(hasSocketThreads(), "Socket reader/writer threads should terminate.");
+    }
+
+    private static boolean hasSocketThreads() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .anyMatch(thread -> thread.isAlive()
+                        && ("chat-socket-reader".equals(thread.getName())
+                            || "chat-socket-writer".equals(thread.getName())));
     }
 
     private static final class AuthServer implements AutoCloseable {
@@ -236,7 +384,7 @@ class SocketChatBackendTest {
                                 throw new IOException("Expected JSON messaging handshake.");
                             }
                             output.println(ChatProtocol.JSON_READY);
-                            disconnected = "exit".equals(input.readLine());
+                            disconnected = clientClosed(input);
                         }
                     } else {
                         if (!ChatProtocol.HELLO.equals(input.readLine())) {
@@ -247,7 +395,7 @@ class SocketChatBackendTest {
                             throw new IOException("Expected JSON messaging handshake.");
                         }
                         output.println(ChatProtocol.JSON_READY);
-                        disconnected = "exit".equals(input.readLine());
+                        disconnected = clientClosed(input);
                     }
                     return new AuthExchange(email, password, disconnected);
                 }
@@ -331,7 +479,7 @@ class SocketChatBackendTest {
                         output.println(DataProtocol.encodeContactsEnd(
                                 contactsRequest.requestId()));
                     }
-                    return new AuthExchange(email, password, "exit".equals(input.readLine()));
+                    return new AuthExchange(email, password, clientClosed(input));
                 }
             });
         }
@@ -397,7 +545,7 @@ class SocketChatBackendTest {
                     output.println(DataProtocol.encodeContactsEnd(
                             contactsRequest.requestId()));
                     return new AuthExchange(
-                            auth.email(), auth.password(), "exit".equals(input.readLine()));
+                            auth.email(), auth.password(), clientClosed(input));
                 }
             });
         }
@@ -411,6 +559,133 @@ class SocketChatBackendTest {
             releaseContactsResponse.countDown();
             serverSocket.close();
             executor.shutdownNow();
+        }
+    }
+
+    private static final class DisconnectReconnectServer implements AutoCloseable {
+        private final ServerSocket serverSocket;
+        private final ExecutorService executor = Executors.newSingleThreadExecutor();
+        private final Future<Boolean> secondClientClosed;
+
+        private DisconnectReconnectServer() throws IOException {
+            serverSocket = new ServerSocket(0);
+            secondClientClosed = executor.submit(() -> {
+                try (Socket first = serverSocket.accept();
+                     BufferedReader firstInput = new BufferedReader(
+                             new InputStreamReader(first.getInputStream()));
+                     PrintWriter firstOutput =
+                             new PrintWriter(first.getOutputStream(), true)) {
+                    authenticate(firstInput, firstOutput);
+                    DataProtocol.Request request = DataProtocol.decodeRequest(
+                            firstInput.readLine());
+                    if (!(request instanceof DataProtocol.ContactsRequest)) {
+                        throw new IOException("Expected contacts request.");
+                    }
+                    ChatMessageInfo message = new ChatMessageInfo(
+                            31,
+                            10,
+                            2,
+                            1,
+                            "Bob",
+                            "before disconnect",
+                            LocalDateTime.of(2026, 12, 19, 13, 0),
+                            false,
+                            MessageDeliveryStatus.DELIVERED,
+                            false);
+                    firstOutput.println(ChatProtocol.encodeJsonEvent(message));
+                }
+
+                try (Socket second = serverSocket.accept();
+                     BufferedReader secondInput = new BufferedReader(
+                             new InputStreamReader(second.getInputStream()));
+                     PrintWriter secondOutput =
+                             new PrintWriter(second.getOutputStream(), true)) {
+                    authenticate(secondInput, secondOutput);
+                    return clientClosed(secondInput);
+                }
+            });
+        }
+
+        private static void authenticate(BufferedReader input, PrintWriter output)
+                throws IOException {
+            AuthenticationProtocol.Request auth =
+                    AuthenticationProtocol.decodeRequest(input.readLine());
+            output.println(AuthenticationProtocol.encodeSuccess(
+                    1, "Alice", auth.email()));
+            if (!ChatProtocol.HELLO.equals(input.readLine())) {
+                throw new IOException("Expected chat protocol handshake.");
+            }
+            output.println(ChatProtocol.READY);
+            if (!ChatProtocol.JSON_HELLO.equals(input.readLine())) {
+                throw new IOException("Expected JSON messaging handshake.");
+            }
+            output.println(ChatProtocol.JSON_READY);
+        }
+
+        private int port() {
+            return serverSocket.getLocalPort();
+        }
+
+        @Override
+        public void close() throws Exception {
+            serverSocket.close();
+            executor.shutdownNow();
+        }
+    }
+
+    private static final class SessionRaceServer implements AutoCloseable {
+            private final ServerSocket serverSocket;
+            private final ExecutorService executor = Executors.newSingleThreadExecutor();
+            private final CountDownLatch firstRequestReceived = new CountDownLatch(1);
+            private final CountDownLatch secondRequestReceived = new CountDownLatch(1);
+            private final Future<Boolean> secondClientClosed;
+
+            private SessionRaceServer() throws IOException {
+                serverSocket = new ServerSocket(0);
+                secondClientClosed = executor.submit(() -> {
+                    try (Socket first = serverSocket.accept();
+                         BufferedReader firstInput = new BufferedReader(
+                                 new InputStreamReader(first.getInputStream()));
+                         PrintWriter firstOutput =
+                                 new PrintWriter(first.getOutputStream(), true)) {
+                        DisconnectReconnectServer.authenticate(firstInput, firstOutput);
+                        DataProtocol.Request request = DataProtocol.decodeRequest(
+                                firstInput.readLine());
+                        if (!(request instanceof DataProtocol.HistoryRequest)) {
+                            throw new IOException("Expected first-session history request.");
+                        }
+                        firstRequestReceived.countDown();
+                    }
+
+                    try (Socket second = serverSocket.accept();
+                         BufferedReader secondInput = new BufferedReader(
+                                 new InputStreamReader(second.getInputStream()));
+                         PrintWriter secondOutput =
+                                 new PrintWriter(second.getOutputStream(), true)) {
+                        DisconnectReconnectServer.authenticate(secondInput, secondOutput);
+                        DataProtocol.Request request = DataProtocol.decodeRequest(
+                                secondInput.readLine());
+                        if (!(request instanceof DataProtocol.ContactsRequest contactsRequest)) {
+                            throw new IOException("Expected replacement-session contacts request.");
+                        }
+                        secondRequestReceived.countDown();
+                        secondOutput.println(DataProtocol.encodeContactsBegin(
+                                contactsRequest.requestId()));
+                        secondOutput.println(DataProtocol.encodeContactsEnd(
+                                contactsRequest.requestId()));
+                        return clientClosed(secondInput);
+                    }
+                });
+            }
+
+            private int port() {
+                return serverSocket.getLocalPort();
+            }
+
+            @Override
+            public void close() throws Exception {
+                serverSocket.close();
+                executor.shutdownNow();
         }
     }
 }

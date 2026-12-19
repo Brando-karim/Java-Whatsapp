@@ -31,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
 /** Authenticates with the server and owns the socket's single background reader. */
@@ -47,6 +48,7 @@ public class SocketChatBackend implements ChatBackend {
 
     private final String host;
     private final int port;
+    private final Runnable afterDisconnectStateCleared;
     private final Object lifecycleLock = new Object();
     private final Object contactsRequestLock = new Object();
     private final ExecutorService writer = Executors.newSingleThreadExecutor(
@@ -62,17 +64,26 @@ public class SocketChatBackend implements ChatBackend {
     private volatile AuthenticatedUser authenticatedUser;
     private volatile Consumer<ChatMessage> messageListener;
     private volatile Consumer<IOException> connectionLostListener;
-    private volatile CompletableFuture<List<ContactItem>> contactsPending;
+    private volatile LegacyContactsPending contactsPending;
     private volatile boolean authenticated;
-    private boolean closed;
+    private volatile boolean closed;
+    private long generationSequence;
+    private long activeGeneration;
 
     public SocketChatBackend() {
         this(
                 System.getProperty("whatsapp.server.host", DEFAULT_HOST),
-                Integer.getInteger("whatsapp.server.port", DEFAULT_PORT));
+                Integer.getInteger("whatsapp.server.port", DEFAULT_PORT),
+                () -> {
+                });
     }
 
     public SocketChatBackend(String host, int port) {
+        this(host, port, () -> {
+        });
+    }
+
+    SocketChatBackend(String host, int port, Runnable afterDisconnectStateCleared) {
         if (host == null || host.isBlank()) {
             throw new IllegalArgumentException("Host must not be blank.");
         }
@@ -81,6 +92,7 @@ public class SocketChatBackend implements ChatBackend {
         }
         this.host = host;
         this.port = port;
+        this.afterDisconnectStateCleared = afterDisconnectStateCleared;
     }
 
     @Override
@@ -183,22 +195,22 @@ public class SocketChatBackend implements ChatBackend {
             }
 
             candidate.setSoTimeout(0);
+            long generation;
             synchronized (lifecycleLock) {
                 if (closed || socket != candidate) {
                     throw new IOException("Backend closed during authentication.");
                 }
                 input = candidateInput;
                 output = candidateOutput;
-                if (authenticatedUser == null) {
-                    authenticatedUser = null;
-                }
                 authenticated = true;
+                generation = ++generationSequence;
+                activeGeneration = generation;
                 keepConnection = true;
             }
 
             BufferedReader readerInput = candidateInput;
             Thread reader = daemonThread(
-                    () -> readLoop(candidate, readerInput),
+                    () -> readLoop(candidate, readerInput, generation),
                     "chat-socket-reader");
             reader.start();
             return LoginResult.success(authenticatedUser);
@@ -233,10 +245,11 @@ public class SocketChatBackend implements ChatBackend {
             ensureAuthenticated();
             String requestId = newRequestId();
             ContactsPending pending = new ContactsPending();
-            registerPending(requestId, pending);
-            writeLine(DataProtocol.encodeContactsRequest(requestId)).whenComplete((ignored, failure) -> {
+            long generation = registerPending(requestId, pending);
+            writeLine(DataProtocol.encodeContactsRequest(requestId), generation)
+                    .whenComplete((ignored, failure) -> {
                 if (failure != null) {
-                    failPending(requestId, asIOException(failure));
+                    failPending(requestId, generation, asIOException(failure));
                 }
             });
             try {
@@ -265,12 +278,12 @@ public class SocketChatBackend implements ChatBackend {
         }
         String requestId = newRequestId();
         HistoryPending pending = new HistoryPending(contact.userId());
-        registerPending(requestId, pending);
+        long generation = registerPending(requestId, pending);
         writeLine(DataProtocol.encodeHistoryRequest(
-                requestId, contact.userId(), HISTORY_LIMIT))
+                requestId, contact.userId(), HISTORY_LIMIT), generation)
                 .whenComplete((ignored, failure) -> {
                     if (failure != null) {
-                        failPending(requestId, asIOException(failure));
+                        failPending(requestId, generation, asIOException(failure));
                     }
                 });
         return pending.future;
@@ -284,18 +297,18 @@ public class SocketChatBackend implements ChatBackend {
         }
         String requestId = newRequestId();
         SendPending pending = new SendPending(contact.userId(), text);
-        registerPending(requestId, pending);
+        long generation = registerPending(requestId, pending);
         String command;
         try {
             command = ChatProtocol.encodeJsonSendRequest(
                     requestId, contact.userId(), text);
         } catch (IllegalArgumentException e) {
-            failPending(requestId, new IOException("Invalid message content.", e));
+            failPending(requestId, generation, new IOException("Invalid message content.", e));
             return pending.future;
         }
-        writeLine(command).whenComplete((ignored, failure) -> {
+        writeLine(command, generation).whenComplete((ignored, failure) -> {
             if (failure != null) {
-                failPending(requestId, asIOException(failure));
+                failPending(requestId, generation, asIOException(failure));
             }
         });
         return pending.future;
@@ -308,11 +321,11 @@ public class SocketChatBackend implements ChatBackend {
         }
         String requestId = newRequestId();
         ReadPending pending = new ReadPending(message.messageId());
-        registerPending(requestId, pending);
-        writeLine(ChatProtocol.encodeReadRequest(requestId, message.messageId()))
+        long generation = registerPending(requestId, pending);
+        writeLine(ChatProtocol.encodeReadRequest(requestId, message.messageId()), generation)
                 .whenComplete((ignored, failure) -> {
                     if (failure != null) {
-                        failPending(requestId, asIOException(failure));
+                        failPending(requestId, generation, asIOException(failure));
                     }
                 });
         return pending.future;
@@ -331,84 +344,65 @@ public class SocketChatBackend implements ChatBackend {
     @Override
     public void close() throws IOException {
         Socket activeSocket;
-        PrintWriter activeOutput;
-        boolean wasAuthenticated;
         synchronized (lifecycleLock) {
             if (closed) {
                 return;
             }
             closed = true;
             activeSocket = socket;
-            activeOutput = output;
-            wasAuthenticated = authenticated;
-        }
-
-        IOException closeFailure = null;
-        if (wasAuthenticated && activeOutput != null) {
-            try {
-                writer.submit(() -> {
-                    activeOutput.println("exit");
-                    if (activeOutput.checkError()) {
-                        throw new IllegalStateException("Could not send disconnect command.");
-                    }
-                }).get(300, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                closeFailure = new IOException("Interrupted while closing the connection.", e);
-            } catch (Exception e) {
-                closeFailure = new IOException("Could not send a graceful disconnect.", e);
-            }
-        }
-
-        synchronized (lifecycleLock) {
             authenticated = false;
             socket = null;
+            activeGeneration = 0;
             input = null;
             output = null;
-        }
-        if (activeSocket != null) {
-            try {
-                activeSocket.close();
-            } catch (IOException e) {
-                if (closeFailure == null) {
-                    closeFailure = e;
-                } else {
-                    closeFailure.addSuppressed(e);
-                }
-            }
+            authenticatedUser = null;
+            currentUserName = "Moi";
         }
 
         IOException closedFailure = new IOException("Backend is closed.");
         failAllPending(closedFailure);
-        CompletableFuture<List<ContactItem>> contactRequest = contactsPending;
+        LegacyContactsPending contactRequest = contactsPending;
         if (contactRequest != null) {
-            contactRequest.completeExceptionally(closedFailure);
+            contactRequest.future.completeExceptionally(closedFailure);
         }
         writer.shutdownNow();
+
+        IOException closeFailure = null;
+        if (activeSocket != null) {
+            try {
+                activeSocket.close();
+            } catch (IOException e) {
+                closeFailure = e;
+            }
+        }
         if (closeFailure != null) {
             throw closeFailure;
         }
     }
 
-    private void readLoop(Socket source, BufferedReader reader) {
+    private void readLoop(Socket source, BufferedReader reader, long generation) {
         IOException failure = null;
         ContactFrame contactFrame = null;
         try {
             String line;
             while ((line = reader.readLine()) != null) {
+                if (!isCurrentSession(source, generation)) {
+                    break;
+                }
                 if (ChatProtocol.isJsonMessageFrame(line)) {
-                    handleJsonMessageFrame(ChatProtocol.decodeJsonServerFrame(line));
+                    handleJsonMessageFrame(
+                            ChatProtocol.decodeJsonServerFrame(line), generation);
                     continue;
                 }
                 if (DataProtocol.isJsonFrame(line)) {
-                    handleDataResponse(DataProtocol.decodeResponse(line));
+                    handleDataResponse(DataProtocol.decodeResponse(line), generation);
                     continue;
                 }
                 if (contactFrame != null || ContactProtocol.BEGIN_MARKER.equals(line)) {
                     if (contactFrame == null) {
                         contactFrame = new ContactFrame();
                     } else if (ContactProtocol.END_MARKER.equals(line)) {
-                        completeContacts(contactFrame);
+                        completeContacts(contactFrame, generation);
                         contactFrame = null;
                     } else {
                         contactFrame.add(line);
@@ -416,15 +410,15 @@ public class SocketChatBackend implements ChatBackend {
                     continue;
                 }
                 if (ContactProtocol.ERROR_MARKER.equals(line)) {
-                    CompletableFuture<List<ContactItem>> request = contactsPending;
-                    if (request != null) {
-                        request.completeExceptionally(
+                    LegacyContactsPending request = contactsPending;
+                    if (request != null && request.generation == generation) {
+                        request.future.completeExceptionally(
                                 new IOException("The server could not load contacts."));
                     }
                     continue;
                 }
                 if (line.startsWith("CHAT_")) {
-                    handleChatFrame(ChatProtocol.decodeServerFrame(line));
+                    handleChatFrame(ChatProtocol.decodeServerFrame(line), generation);
                 }
             }
             failure = new IOException("Server closed the connection.");
@@ -432,21 +426,27 @@ public class SocketChatBackend implements ChatBackend {
             failure = e;
         } finally {
             if (contactFrame != null) {
-                CompletableFuture<List<ContactItem>> request = contactsPending;
-                if (request != null) {
-                    request.completeExceptionally(
+                LegacyContactsPending request = contactsPending;
+                if (request != null && request.generation == generation) {
+                    request.future.completeExceptionally(
                             new IOException("Incomplete contacts response."));
                 }
             }
-            handleDisconnect(source, failure);
+            handleDisconnect(source, generation, failure);
         }
     }
 
-    private void handleJsonMessageFrame(ChatProtocol.JsonServerFrame frame)
+    private void handleJsonMessageFrame(
+            ChatProtocol.JsonServerFrame frame,
+            long generation)
             throws IOException {
+        AuthenticatedUser sessionUser = authenticatedUserFor(generation);
+        if (sessionUser == null) {
+            return;
+        }
         if (frame instanceof ChatProtocol.JsonEvent event) {
             ChatProtocol.JsonMessage message = event.message();
-            int currentUserId = authenticatedUser == null ? -1 : authenticatedUser.id();
+            int currentUserId = sessionUser.id();
             if (message.recipientId() != currentUserId || message.senderId() == currentUserId) {
                 throw new IOException("Message event is not addressed to this user.");
             }
@@ -462,7 +462,7 @@ public class SocketChatBackend implements ChatBackend {
                         false,
                         message.read(),
                         message.deliveryStatus());
-                Consumer<ChatMessage> listener = messageListener;
+                Consumer<ChatMessage> listener = messageListenerFor(generation);
                 if (listener != null) {
                     try {
                         listener.accept(received);
@@ -474,12 +474,12 @@ public class SocketChatBackend implements ChatBackend {
             return;
         }
         if (frame instanceof ChatProtocol.JsonAck ack) {
-            PendingRequest request = pendingRequests.get(ack.requestId());
+            PendingRequest request = pendingRequest(ack.requestId(), generation);
             if (request == null) {
                 return;
             }
             ChatProtocol.JsonMessage message = ack.message();
-            int currentUserId = authenticatedUser == null ? -1 : authenticatedUser.id();
+            int currentUserId = sessionUser.id();
             if (!(request instanceof SendPending send)
                     || send.peerId != message.recipientId()
                     || message.senderId() != currentUserId
@@ -502,7 +502,10 @@ public class SocketChatBackend implements ChatBackend {
             return;
         }
         if (frame instanceof ChatProtocol.JsonError error) {
-            PendingRequest request = pendingRequests.remove(error.requestId());
+            PendingRequest request = pendingRequest(error.requestId(), generation);
+            if (request != null) {
+                pendingRequests.remove(error.requestId(), request);
+            }
             if (request != null) {
                 request.fail(new IOException(error.code() + ": " + error.message()));
             }
@@ -511,8 +514,10 @@ public class SocketChatBackend implements ChatBackend {
         throw new IOException("Unsupported JSON message response.");
     }
 
-    private void handleDataResponse(DataProtocol.Response response) throws IOException {
-        PendingRequest request = pendingRequests.get(response.requestId());
+    private void handleDataResponse(
+            DataProtocol.Response response,
+            long generation) throws IOException {
+        PendingRequest request = pendingRequest(response.requestId(), generation);
         if (request == null) {
             return;
         }
@@ -534,7 +539,7 @@ public class SocketChatBackend implements ChatBackend {
                 throw new IOException("Unexpected contact record.");
             }
             ContactInfo contact = contactItem.contact();
-            int currentUserId = authenticatedUser == null ? -1 : authenticatedUser.id();
+            int currentUserId = authenticatedUserIdFor(generation);
             if (contact.id() == currentUserId || !contacts.contactIds.add(contact.id())) {
                 throw new IOException("Invalid or duplicate contact in response.");
             }
@@ -567,7 +572,7 @@ public class SocketChatBackend implements ChatBackend {
                 throw new IOException("Unexpected history item.");
             }
             DataProtocol.HistoryMessage message = historyItem.message();
-            int currentUserId = authenticatedUser == null ? -1 : authenticatedUser.id();
+            int currentUserId = authenticatedUserIdFor(generation);
             boolean validParticipants =
                     (message.senderId() == currentUserId
                             && message.recipientId() == history.peerId)
@@ -609,20 +614,24 @@ public class SocketChatBackend implements ChatBackend {
         throw new IOException("Unsupported data response.");
     }
 
-    private void completeContacts(ContactFrame frame) {
-        CompletableFuture<List<ContactItem>> request = contactsPending;
-        if (request == null) {
+    private void completeContacts(ContactFrame frame, long generation) {
+        LegacyContactsPending request = contactsPending;
+        if (request == null || request.generation != generation) {
             return;
         }
         if (frame.failure != null) {
-            request.completeExceptionally(
+            request.future.completeExceptionally(
                     new IOException("The server returned malformed contact data.", frame.failure));
         } else {
-            request.complete(List.copyOf(frame.contacts));
+            request.future.complete(List.copyOf(frame.contacts));
         }
     }
 
-    private void handleChatFrame(ChatProtocol.ServerFrame frame) throws IOException {
+    private void handleChatFrame(ChatProtocol.ServerFrame frame, long generation)
+            throws IOException {
+        if (!isCurrentGeneration(generation)) {
+            return;
+        }
         if (frame instanceof ChatProtocol.Event event) {
             if (rememberMessage(event.messageId())) {
                 ChatMessage message = new ChatMessage(
@@ -636,7 +645,7 @@ public class SocketChatBackend implements ChatBackend {
                         false,
                         event.read(),
                         event.deliveryStatus());
-                Consumer<ChatMessage> listener = messageListener;
+                Consumer<ChatMessage> listener = messageListenerFor(generation);
                 if (listener != null) {
                     try {
                         listener.accept(message);
@@ -648,7 +657,7 @@ public class SocketChatBackend implements ChatBackend {
             return;
         }
         if (frame instanceof ChatProtocol.HistoryBegin begin) {
-            PendingRequest request = pendingRequests.get(begin.requestId());
+            PendingRequest request = pendingRequest(begin.requestId(), generation);
             if (request == null) {
                 return;
             }
@@ -661,7 +670,7 @@ public class SocketChatBackend implements ChatBackend {
             return;
         }
         if (frame instanceof ChatProtocol.HistoryItem item) {
-            PendingRequest request = pendingRequests.get(item.requestId());
+            PendingRequest request = pendingRequest(item.requestId(), generation);
             if (request == null) {
                 return;
             }
@@ -685,7 +694,7 @@ public class SocketChatBackend implements ChatBackend {
             return;
         }
         if (frame instanceof ChatProtocol.HistoryEnd end) {
-            PendingRequest request = pendingRequests.get(end.requestId());
+            PendingRequest request = pendingRequest(end.requestId(), generation);
             if (request == null) {
                 return;
             }
@@ -697,7 +706,7 @@ public class SocketChatBackend implements ChatBackend {
             return;
         }
         if (frame instanceof ChatProtocol.Ack ack) {
-            PendingRequest request = pendingRequests.get(ack.requestId());
+            PendingRequest request = pendingRequest(ack.requestId(), generation);
             if (request == null) {
                 return;
             }
@@ -720,7 +729,7 @@ public class SocketChatBackend implements ChatBackend {
             return;
         }
         if (frame instanceof ChatProtocol.ReadAck ack) {
-            PendingRequest request = pendingRequests.get(ack.requestId());
+            PendingRequest request = pendingRequest(ack.requestId(), generation);
             if (request == null) {
                 return;
             }
@@ -738,7 +747,10 @@ public class SocketChatBackend implements ChatBackend {
             return;
         }
         if (frame instanceof ChatProtocol.Error error) {
-            PendingRequest request = pendingRequests.remove(error.requestId());
+            PendingRequest request = pendingRequest(error.requestId(), generation);
+            if (request != null) {
+                pendingRequests.remove(error.requestId(), request);
+            }
             if (request == null) {
                 return;
             }
@@ -748,11 +760,12 @@ public class SocketChatBackend implements ChatBackend {
         throw new IOException("Unsupported chat response.");
     }
 
-    private CompletableFuture<Void> writeLine(String line) {
+    private CompletableFuture<Void> writeLine(String line, long generation) {
         Socket expectedSocket;
         PrintWriter expectedOutput;
         synchronized (lifecycleLock) {
-            if (!authenticated || output == null || socket == null || socket.isClosed()) {
+            if (!authenticated || activeGeneration != generation
+                    || output == null || socket == null || socket.isClosed()) {
                 return CompletableFuture.failedFuture(
                         new IOException("Not connected to the server."));
             }
@@ -761,7 +774,8 @@ public class SocketChatBackend implements ChatBackend {
         }
         return CompletableFuture.runAsync(() -> {
             synchronized (lifecycleLock) {
-                if (!authenticated || socket != expectedSocket || output != expectedOutput
+                if (!authenticated || activeGeneration != generation
+                        || socket != expectedSocket || output != expectedOutput
                         || expectedSocket.isClosed()) {
                     throw new CompletionException(new IOException("Not connected to the server."));
                 }
@@ -773,23 +787,42 @@ public class SocketChatBackend implements ChatBackend {
         }, writer);
     }
 
-    private void registerPending(String requestId, PendingRequest request) {
+    private long registerPending(String requestId, PendingRequest request) {
+        long generation;
         synchronized (lifecycleLock) {
             if (!authenticated || closed) {
                 request.fail(new IOException("Not connected to the server."));
-                return;
+                return -1;
             }
+            request.generation = activeGeneration;
             pendingRequests.put(requestId, request);
+            generation = activeGeneration;
         }
         request.future().orTimeout(RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .whenComplete((ignored, failure) -> pendingRequests.remove(requestId, request));
+                .whenComplete((ignored, failure) ->
+                        pendingRequests.remove(requestId, request));
+        return generation;
     }
 
-    private void failPending(String requestId, IOException failure) {
-        PendingRequest request = pendingRequests.remove(requestId);
-        if (request != null) {
+    private PendingRequest pendingRequest(String requestId, long generation) {
+        PendingRequest request = pendingRequests.get(requestId);
+        return request != null && request.generation == generation ? request : null;
+    }
+
+    private void failPending(String requestId, long generation, IOException failure) {
+        PendingRequest request = pendingRequest(requestId, generation);
+        if (request != null && pendingRequests.remove(requestId, request)) {
             request.fail(failure);
         }
+    }
+
+    private void failAllPending(long generation, IOException failure) {
+        pendingRequests.forEach((requestId, request) -> {
+            if (request.generation == generation
+                    && pendingRequests.remove(requestId, request)) {
+                request.fail(failure);
+            }
+        });
     }
 
     private void failAllPending(IOException failure) {
@@ -800,40 +833,97 @@ public class SocketChatBackend implements ChatBackend {
         });
     }
 
-    private void handleDisconnect(Socket source, IOException failure) {
-        boolean notify;
+    private void handleDisconnect(Socket source, long generation, IOException failure) {
+        BufferedReader disconnectedInput;
+        PrintWriter disconnectedOutput;
+        Consumer<IOException> disconnectedListener;
+        LegacyContactsPending disconnectedContacts;
         synchronized (lifecycleLock) {
-            notify = socket == source && !closed;
-            if (socket == source) {
-                authenticated = false;
-                socket = null;
-                input = null;
-                output = null;
+            if (socket != source || activeGeneration != generation || closed) {
+                return;
+            }
+            authenticated = false;
+            socket = null;
+            activeGeneration = 0;
+            disconnectedInput = input;
+            disconnectedOutput = output;
+            input = null;
+            output = null;
+            authenticatedUser = null;
+            currentUserName = "Moi";
+            disconnectedListener = connectionLostListener;
+            disconnectedContacts = contactsPending != null
+                    && contactsPending.generation == generation
+                    ? contactsPending
+                    : null;
+            if (disconnectedContacts != null) {
+                contactsPending = null;
             }
         }
-        if (!notify) {
-            return;
-        }
+
+        afterDisconnectStateCleared.run();
         IOException disconnectFailure = failure == null
                 ? new IOException("Connection to the server was lost.")
                 : failure;
-        failAllPending(disconnectFailure);
-        CompletableFuture<List<ContactItem>> contacts = contactsPending;
-        if (contacts != null) {
-            contacts.completeExceptionally(disconnectFailure);
+        failAllPending(generation, disconnectFailure);
+        if (disconnectedContacts != null) {
+            disconnectedContacts.future.completeExceptionally(disconnectFailure);
         }
         try {
             source.close();
         } catch (IOException closeFailure) {
             disconnectFailure.addSuppressed(closeFailure);
         }
-        Consumer<IOException> listener = connectionLostListener;
-        if (listener != null) {
+        if (disconnectedInput != null) {
             try {
-                listener.accept(disconnectFailure);
+                disconnectedInput.close();
+            } catch (IOException closeFailure) {
+                disconnectFailure.addSuppressed(closeFailure);
+            }
+        }
+        if (disconnectedOutput != null) {
+            disconnectedOutput.close();
+        }
+        if (disconnectedListener != null) {
+            try {
+                disconnectedListener.accept(disconnectFailure);
             } catch (RuntimeException e) {
                 System.err.println("Connection listener failed: " + e.getMessage());
             }
+        }
+    }
+
+    private boolean isCurrentSession(Socket source, long generation) {
+        synchronized (lifecycleLock) {
+            return socket == source && activeGeneration == generation
+                    && authenticated && !closed;
+        }
+    }
+
+    private boolean isCurrentGeneration(long generation) {
+        synchronized (lifecycleLock) {
+            return activeGeneration == generation && authenticated && !closed;
+        }
+    }
+
+    private AuthenticatedUser authenticatedUserFor(long generation) {
+        synchronized (lifecycleLock) {
+            return activeGeneration == generation && authenticated && !closed
+                    ? authenticatedUser
+                    : null;
+        }
+    }
+
+    private int authenticatedUserIdFor(long generation) {
+        AuthenticatedUser user = authenticatedUserFor(generation);
+        return user == null ? -1 : user.id();
+    }
+
+    private Consumer<ChatMessage> messageListenerFor(long generation) {
+        synchronized (lifecycleLock) {
+            return activeGeneration == generation && authenticated && !closed
+                    ? messageListener
+                    : null;
         }
     }
 
@@ -916,13 +1006,15 @@ public class SocketChatBackend implements ChatBackend {
         }
     }
 
-    private interface PendingRequest {
-        CompletableFuture<?> future();
+    private abstract static class PendingRequest {
+        private long generation;
 
-        void fail(IOException failure);
+        abstract CompletableFuture<?> future();
+
+        abstract void fail(IOException failure);
     }
 
-    private static final class SendPending implements PendingRequest {
+    private static final class SendPending extends PendingRequest {
         private final int peerId;
         private final String content;
         private final CompletableFuture<ChatMessage> future = new CompletableFuture<>();
@@ -932,35 +1024,31 @@ public class SocketChatBackend implements ChatBackend {
             this.content = content;
         }
 
-        @Override
         public CompletableFuture<ChatMessage> future() {
             return future;
         }
 
-        @Override
         public void fail(IOException failure) {
             future.completeExceptionally(failure);
         }
     }
 
-    private static final class ContactsPending implements PendingRequest {
+    private static final class ContactsPending extends PendingRequest {
         private final CompletableFuture<List<ContactItem>> future = new CompletableFuture<>();
         private final List<ContactItem> contacts = new ArrayList<>();
         private final Set<Integer> contactIds = new HashSet<>();
         private boolean started;
 
-        @Override
         public CompletableFuture<List<ContactItem>> future() {
             return future;
         }
 
-        @Override
         public void fail(IOException failure) {
             future.completeExceptionally(failure);
         }
     }
 
-    private static final class HistoryPending implements PendingRequest {
+    private static final class HistoryPending extends PendingRequest {
         private final int peerId;
         private final CompletableFuture<List<ChatMessage>> future = new CompletableFuture<>();
         private final List<ChatMessage> messages = new ArrayList<>();
@@ -972,18 +1060,16 @@ public class SocketChatBackend implements ChatBackend {
             this.peerId = peerId;
         }
 
-        @Override
         public CompletableFuture<List<ChatMessage>> future() {
             return future;
         }
 
-        @Override
         public void fail(IOException failure) {
             future.completeExceptionally(failure);
         }
     }
 
-    private static final class ReadPending implements PendingRequest {
+    private static final class ReadPending extends PendingRequest {
         private final int messageId;
         private final CompletableFuture<Void> future = new CompletableFuture<>();
 
@@ -991,14 +1077,21 @@ public class SocketChatBackend implements ChatBackend {
             this.messageId = messageId;
         }
 
-        @Override
         public CompletableFuture<Void> future() {
             return future;
         }
 
-        @Override
         public void fail(IOException failure) {
             future.completeExceptionally(failure);
+        }
+    }
+
+    private static final class LegacyContactsPending {
+        private final long generation;
+        private final CompletableFuture<List<ContactItem>> future = new CompletableFuture<>();
+
+        private LegacyContactsPending(long generation) {
+            this.generation = generation;
         }
     }
 

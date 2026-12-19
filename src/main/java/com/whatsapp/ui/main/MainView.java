@@ -38,24 +38,51 @@ public class MainView {
     private final ObservableList<ContactItem> contacts = FXCollections.observableArrayList();
     private final Label contactsPlaceholder = new Label("Chargement des contacts...");
     private final Set<Integer> visibleMessageIds = new HashSet<>();
+    private final Runnable onReauthenticationRequested;
     private ContactItem selected;
     private Label emptyHistoryLabel;
+    private boolean disposed;
 
     public MainView(ChatBackend backend) {
+        this(backend, () -> {
+        });
+    }
+
+    public MainView(ChatBackend backend, Runnable onReauthenticationRequested) {
         this.backend = backend;
+        this.onReauthenticationRequested = onReauthenticationRequested;
         root.setLeft(buildLeftPane());
         root.setCenter(buildChatPane());
         // The callback may come from a network thread -> always go through Platform.runLater
-        backend.setOnMessageReceived(m -> Platform.runLater(() -> onMessageReceived(m)));
+        backend.setOnMessageReceived(m -> Platform.runLater(() -> {
+            if (!disposed) {
+                onMessageReceived(m);
+            }
+        }));
         backend.setOnConnectionLost(error -> Platform.runLater(() -> {
+            if (disposed) {
+                return;
+            }
             input.setDisable(true);
             sendButton.setDisable(true);
-            messagesBox.getChildren().add(new Label("Connexion au serveur perdue."));
+            Label connectionLost = new Label("Connexion au serveur perdue.");
+            Button reauthenticate = new Button("Retour à la connexion");
+            reauthenticate.setOnAction(event -> onReauthenticationRequested.run());
+            messagesBox.getChildren().setAll(connectionLost, reauthenticate);
         }));
     }
 
     public Parent getRoot() {
         return root;
+    }
+
+    public void dispose() {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        backend.setOnMessageReceived(null);
+        backend.setOnConnectionLost(null);
     }
 
     private VBox buildLeftPane() {

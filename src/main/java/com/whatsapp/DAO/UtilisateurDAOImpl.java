@@ -121,6 +121,23 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
         }
     }
 
+    public void modifierStatut(int utilisateurId, StatutUtilisateur statut)
+            throws SQLException {
+        try (Connection con = DatabaseConnection.seConnecter()) {
+            if (con == null) {
+                throw new SQLException("Unable to connect to the user database.");
+            }
+            try (PreparedStatement ps = con.prepareStatement(
+                    "UPDATE utilisateur SET statut = ? WHERE id = ?")) {
+                ps.setString(1, statut.name());
+                ps.setInt(2, utilisateurId);
+                if (ps.executeUpdate() != 1) {
+                    throw new SQLException("Could not update status for user " + utilisateurId);
+                }
+            }
+        }
+    }
+
     @Override
     public void supprimer(int id) {
         String sql = "DELETE FROM utilisateur WHERE id = ?";

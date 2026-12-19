@@ -132,7 +132,25 @@ public class ClientHandler implements Runnable {
 
             userId = utilisateur.getId();
             username = utilisateur.getNom();
-            if (!clientManager.addClient(userId, this)) {
+            boolean added;
+            try {
+                added = clientManager.addClient(userId, this, () -> {
+                    try {
+                        utilisateurDAO.modifierStatut(userId, StatutUtilisateur.CONNECTE);
+                    } catch (SQLException e) {
+                        throw new UserStatusUpdateException(e);
+                    }
+                });
+            } catch (UserStatusUpdateException e) {
+                System.err.println("Could not mark user " + userId
+                        + " connected: " + e.getCause().getMessage());
+                sendAuthenticationFailure(
+                        structuredAuthentication,
+                        "SERVER_ERROR",
+                        "Unable to update the account connection status.");
+                return;
+            }
+            if (!added) {
                 sendAuthenticationFailure(
                         structuredAuthentication,
                         "ALREADY_CONNECTED",
@@ -141,8 +159,6 @@ public class ClientHandler implements Runnable {
             }
 
             registered = true;
-            utilisateur.setStatut(StatutUtilisateur.CONNECTE);
-            utilisateurDAO.modifier(utilisateur);
             if (structuredAuthentication) {
                 sendMessage(AuthenticationProtocol.encodeSuccess(
                         userId, username, utilisateur.getEmail()));
@@ -631,20 +647,35 @@ public class ClientHandler implements Runnable {
     }
 
     private void disconnect() {
-        if (registered) {
-            boolean removed = clientManager.removeClient(userId, this);
+        boolean wasRegistered = registered;
+        registered = false;
+        if (wasRegistered) {
+            boolean removed = clientManager.removeClient(userId, this, () -> {
+                try {
+                    utilisateurDAO.modifierStatut(userId, StatutUtilisateur.DECONNECTE);
+                } catch (SQLException e) {
+                    System.err.println("Could not mark user " + userId
+                            + " disconnected: " + e.getMessage());
+                }
+            });
             if (removed) {
-                utilisateur.setStatut(StatutUtilisateur.DECONNECTE);
-                utilisateurDAO.modifier(utilisateur);
                 clientManager.broadcast(
                         "[INFO] " + username + " a quitté le serveur.",
                         null);
             }
         }
         try {
-            clientSocket.close();
+            if (!clientSocket.isClosed()) {
+                clientSocket.close();
+            }
         } catch (IOException e) {
-            System.out.println("Erreur fermeture socket.");
+            System.err.println("Could not close the client socket: " + e.getMessage());
+        }
+    }
+
+    private static final class UserStatusUpdateException extends RuntimeException {
+        private UserStatusUpdateException(SQLException cause) {
+            super(cause);
         }
     }
 }
