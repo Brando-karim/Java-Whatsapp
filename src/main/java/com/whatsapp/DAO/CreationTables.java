@@ -3,21 +3,37 @@ package com.whatsapp.DAO;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.PreparedStatement;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class CreationTables {
 
         // À appeler au démarrage de l'application
         public static void creerTables() {
+                try {
+                        creerTablesOuLever();
+                        System.out.println("Tables créées !");
+                } catch (SQLException e) {
+                        System.out.println("Erreur lors de la création des tables : "
+                                        + e.getMessage());
+                }
+        }
 
+        public static void creerTablesOuLever() throws SQLException {
                 try (Connection c = DatabaseConnection.seConnecter()) {
 
                         if (c == null) {
-                                System.out.println(
+                                throw new SQLException(
                                                 "Impossible de créer les tables : pas de connexion");
-                                return;
                         }
 
+                        c.setAutoCommit(false);
                         try (Statement st = c.createStatement()) {
 
                                 st.execute("CREATE TABLE IF NOT EXISTS utilisateur ("
@@ -49,22 +65,30 @@ public class CreationTables {
                                                 + "cheminAudio TEXT, "
                                                 + "duree INTEGER, "
                                                 + "dateEnvoi TEXT NOT NULL, "
-                                                + "lu INTEGER NOT NULL DEFAULT 0)");
+                                                + "lu INTEGER NOT NULL DEFAULT 0, "
+                                                + "client_request_id TEXT, "
+                                                + "delivery_status TEXT NOT NULL DEFAULT 'UNKNOWN')");
 
-                                boolean colonneLuExiste = false;
+                                ensureColumn(st, "lu", "INTEGER NOT NULL DEFAULT 0");
+                                ensureColumn(st, "client_request_id", "TEXT");
+                                ensureColumn(
+                                                st,
+                                                "delivery_status",
+                                                "TEXT NOT NULL DEFAULT 'UNKNOWN'");
+                                st.execute("CREATE UNIQUE INDEX IF NOT EXISTS "
+                                                + "idx_message_sender_request "
+                                                + "ON message (expediteur_id, client_request_id) "
+                                                + "WHERE client_request_id IS NOT NULL");
 
-                                try (ResultSet rs = st.executeQuery("PRAGMA table_info(message)")) {
-                                        while (rs.next()) {
-                                                if ("lu".equalsIgnoreCase(rs.getString("name"))) {
-                                                        colonneLuExiste = true;
-                                                        break;
-                                                }
-                                        }
-                                }
+                                st.execute("CREATE TABLE IF NOT EXISTS private_conversation_pair ("
+                                                + "user1_id INTEGER NOT NULL, "
+                                                + "user2_id INTEGER NOT NULL, "
+                                                + "conversation_id INTEGER NOT NULL UNIQUE, "
+                                                + "PRIMARY KEY (user1_id, user2_id), "
+                                                + "CHECK (user1_id > 0 AND user1_id < user2_id))");
 
-                                if (!colonneLuExiste) {
-                                        st.execute("ALTER TABLE message ADD COLUMN lu INTEGER NOT NULL DEFAULT 0");
-                                }
+                                mergeLegacyPrivateConversations(c);
+
                                 st.execute("CREATE TABLE IF NOT EXISTS fichier ("
                                                 + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
                                                 + "message_id INTEGER NOT NULL, "
@@ -73,12 +97,164 @@ public class CreationTables {
                                                 + "format TEXT, "
                                                 + "taille REAL)");
 
-                                System.out.println("Tables créées !");
+                                c.commit();
+                        } catch (SQLException e) {
+                                c.rollback();
+                                throw e;
+                        } finally {
+                                c.setAutoCommit(true);
                         }
 
-                } catch (Exception e) {
-                        System.out.println("Erreur lors de la création des tables : "
-                                        + e.getMessage());
                 }
+        }
+
+        private static void mergeLegacyPrivateConversations(Connection connection)
+                        throws SQLException {
+                Map<String, Integer> existingMappings = new HashMap<>();
+                try (PreparedStatement ps = connection.prepareStatement(
+                                "SELECT user1_id, user2_id, conversation_id "
+                                                + "FROM private_conversation_pair");
+                                ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                                String pair = pairKey(rs.getInt("user1_id"), rs.getInt("user2_id"));
+                                existingMappings.put(pair, rs.getInt("conversation_id"));
+                        }
+                }
+
+                Map<String, List<Integer>> legacyConversations = new HashMap<>();
+                try (PreparedStatement ps = connection.prepareStatement(
+                                "SELECT c.id AS conversation_id, p.utilisateur_id "
+                                                + "FROM conversation c "
+                                                + "JOIN participant p ON p.conversation_id = c.id "
+                                                + "WHERE c.type = 'PRIVEE' "
+                                                + "ORDER BY c.id, p.utilisateur_id");
+                                ResultSet rs = ps.executeQuery()) {
+                        Map<Integer, List<Integer>> participantsByConversation = new HashMap<>();
+                        while (rs.next()) {
+                                participantsByConversation
+                                                .computeIfAbsent(
+                                                                rs.getInt("conversation_id"),
+                                                                ignored -> new ArrayList<>())
+                                                .add(rs.getInt("utilisateur_id"));
+                        }
+                        for (Map.Entry<Integer, List<Integer>> entry
+                                        : participantsByConversation.entrySet()) {
+                                List<Integer> participants = entry.getValue();
+                                if (participants.size() != 2
+                                                || participants.get(0).equals(participants.get(1))) {
+                                        continue;
+                                }
+                                legacyConversations
+                                                .computeIfAbsent(
+                                                                pairKey(
+                                                                                participants.get(0),
+                                                                                participants.get(1)),
+                                                                ignored -> new ArrayList<>())
+                                                .add(entry.getKey());
+                        }
+                }
+
+                for (Map.Entry<String, List<Integer>> entry
+                                : legacyConversations.entrySet()) {
+                        List<Integer> conversationIds = entry.getValue();
+                        Collections.sort(conversationIds);
+
+                        Integer canonicalId = existingMappings.get(entry.getKey());
+                        if (canonicalId == null
+                                        || !conversationExists(connection, canonicalId)) {
+                                canonicalId = conversationIds.get(0);
+                        }
+
+                        for (int conversationId : conversationIds) {
+                                if (conversationId == canonicalId) {
+                                        continue;
+                                }
+                                try (PreparedStatement updateMessages =
+                                                connection.prepareStatement(
+                                                                "UPDATE message "
+                                                                                + "SET conversation_id = ? "
+                                                                                + "WHERE conversation_id = ?")) {
+                                        updateMessages.setInt(1, canonicalId);
+                                        updateMessages.setInt(2, conversationId);
+                                        updateMessages.executeUpdate();
+                                }
+                                try (PreparedStatement deleteParticipants =
+                                                connection.prepareStatement(
+                                                                "DELETE FROM participant "
+                                                                                + "WHERE conversation_id = ?")) {
+                                        deleteParticipants.setInt(1, conversationId);
+                                        deleteParticipants.executeUpdate();
+                                }
+                                try (PreparedStatement deleteConversation =
+                                                connection.prepareStatement(
+                                                                "DELETE FROM conversation "
+                                                                                + "WHERE id = ?")) {
+                                        deleteConversation.setInt(1, conversationId);
+                                        deleteConversation.executeUpdate();
+                                }
+                        }
+
+                        String[] pairParts = entry.getKey().split(":");
+                        int user1 = Integer.parseInt(pairParts[0]);
+                        int user2 = Integer.parseInt(pairParts[1]);
+                        ensurePrivateParticipants(
+                                        connection, canonicalId, user1, user2);
+                        try (PreparedStatement upsertPair = connection.prepareStatement(
+                                        "INSERT OR REPLACE INTO private_conversation_pair "
+                                                        + "(user1_id, user2_id, conversation_id) "
+                                                        + "VALUES (?, ?, ?)")) {
+                                upsertPair.setInt(1, user1);
+                                upsertPair.setInt(2, user2);
+                                upsertPair.setInt(3, canonicalId);
+                                upsertPair.executeUpdate();
+                        }
+                }
+        }
+
+        private static boolean conversationExists(Connection connection, int conversationId)
+                        throws SQLException {
+                try (PreparedStatement ps = connection.prepareStatement(
+                                "SELECT 1 FROM conversation WHERE id = ?")) {
+                        ps.setInt(1, conversationId);
+                        try (ResultSet rs = ps.executeQuery()) {
+                                return rs.next();
+                        }
+                }
+        }
+
+        private static void ensurePrivateParticipants(
+                        Connection connection,
+                        int conversationId,
+                        int user1,
+                        int user2) throws SQLException {
+                try (PreparedStatement ps = connection.prepareStatement(
+                                "INSERT OR IGNORE INTO participant "
+                                                + "(conversation_id, utilisateur_id, dateAdhesion, role) "
+                                                + "VALUES (?, ?, ?, 'membre')")) {
+                        ps.setInt(1, conversationId);
+                        ps.setInt(2, user1);
+                        ps.setString(3, java.time.LocalDateTime.now().toString());
+                        ps.executeUpdate();
+                        ps.setInt(2, user2);
+                        ps.executeUpdate();
+                }
+        }
+
+        private static String pairKey(int user1, int user2) {
+                int minimum = Math.min(user1, user2);
+                int maximum = Math.max(user1, user2);
+                return minimum + ":" + maximum;
+        }
+
+        private static void ensureColumn(Statement statement, String column, String definition)
+                        throws SQLException {
+                try (ResultSet rs = statement.executeQuery("PRAGMA table_info(message)")) {
+                        while (rs.next()) {
+                                if (column.equalsIgnoreCase(rs.getString("name"))) {
+                                        return;
+                                }
+                        }
+                }
+                statement.execute("ALTER TABLE message ADD COLUMN " + column + " " + definition);
         }
 }

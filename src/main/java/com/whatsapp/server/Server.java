@@ -1,7 +1,10 @@
 
 package com.whatsapp.server;
 
+import com.whatsapp.DAO.CreationTables;
+
 import java.io.IOException;
+import java.sql.SQLException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.concurrent.ExecutorService;
@@ -14,6 +17,13 @@ public class Server {
 
     public static void main(String[] args) {
 
+        try {
+            CreationTables.creerTablesOuLever();
+        } catch (SQLException e) {
+            System.err.println("Unable to initialize the messaging database: " + e.getMessage());
+            return;
+        }
+
         ClientManager clientManager = new ClientManager();
 
         ExecutorService threadPool = new ThreadPoolExecutor(
@@ -23,9 +33,10 @@ public class Server {
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(50));
 
-        try (ServerSocket serverSocket = new ServerSocket(5000)) {
+        int port = Integer.getInteger("whatsapp.server.port", 5000);
+        try (ServerSocket serverSocket = new ServerSocket(port)) {
 
-            System.out.println("Serveur démarré !");
+            System.out.println("Serveur démarré sur le port " + port + " !");
             System.out.println("En attente des clients...");
 
             while (true) {

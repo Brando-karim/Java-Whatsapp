@@ -1,40 +1,65 @@
 package com.whatsapp.ui;
 
 import com.whatsapp.ui.core.ChatBackend;
-import com.whatsapp.ui.core.MockChatBackend;
+import com.whatsapp.ui.core.SocketChatBackend;
 import com.whatsapp.ui.login.LoginView;
 import com.whatsapp.ui.main.MainView;
 import com.whatsapp.ui.util.Styles;
+import java.io.IOException;
 import javafx.application.Application;
 import javafx.scene.Scene;
 import javafx.stage.Stage;
 
 /**
- * UI-only entry point (login -> main window) running on the mock backend.
+ * UI entry point (login -> main window) using server authentication and messaging.
  * The team entry point stays com.whatsapp.App (do not edit it).
  */
 public class UiApp extends Application {
 
+    private ChatBackend backend;
+    private MainView mainView;
+
     @Override
     public void start(Stage stage) {
-        ChatBackend backend = new MockChatBackend(); // TODO: replace by the real adapter later
-
-        LoginView login = new LoginView(backend, () -> showMain(stage, backend));
-        Scene scene = new Scene(login.getRoot(), 360, 420);
-        Styles.apply(scene);
-
-        stage.setTitle("WhatsApp - Connexion");
-        stage.setScene(scene);
+        backend = new SocketChatBackend();
+        showLogin(stage);
         stage.show();
     }
 
-    private void showMain(Stage stage, ChatBackend backend) {
-        MainView main = new MainView(backend);
-        Scene scene = new Scene(main.getRoot(), 900, 600);
+    private void showLogin(Stage stage) {
+        if (mainView != null) {
+            mainView.dispose();
+            mainView = null;
+        }
+        LoginView login = new LoginView(backend, () -> showMain(stage));
+        Scene scene = new Scene(login.getRoot(), 360, 420);
+        Styles.apply(scene);
+        stage.setTitle("WhatsApp - Connexion");
+        stage.setScene(scene);
+    }
+
+    private void showMain(Stage stage) {
+        if (mainView != null) {
+            mainView.dispose();
+        }
+        mainView = new MainView(backend, () -> showLogin(stage));
+        Scene scene = new Scene(mainView.getRoot(), 900, 600);
         Styles.apply(scene);
 
         stage.setTitle("WhatsApp - " + backend.getCurrentUserName());
         stage.setScene(scene);
         stage.centerOnScreen();
+    }
+
+    @Override
+    public void stop() throws IOException {
+        if (mainView != null) {
+            mainView.dispose();
+            mainView = null;
+        }
+        if (backend != null) {
+            backend.close();
+            backend = null;
+        }
     }
 }
