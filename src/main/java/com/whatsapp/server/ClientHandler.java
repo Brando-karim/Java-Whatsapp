@@ -36,6 +36,7 @@ public class ClientHandler implements Runnable {
     private int userId;
     private PrintWriter output;
     private boolean registered;
+    private volatile boolean protocolReady;
     private volatile boolean structuredProtocol;
     private volatile boolean jsonMessagingProtocol;
     private Utilisateur utilisateur;
@@ -72,6 +73,33 @@ public class ClientHandler implements Runnable {
             }
             return false;
         }
+        return true;
+    }
+
+    public synchronized boolean sendPresence(String message) {
+        return !jsonMessagingProtocol || sendMessage(message);
+    }
+
+    public synchronized boolean sendToReadyClient(String message) {
+        return protocolReady && sendMessage(message);
+    }
+
+    private synchronized boolean enableStructuredProtocol() {
+        if (!sendMessage(ChatProtocol.READY)) {
+            return false;
+        }
+        structuredProtocol = true;
+        protocolReady = true;
+        return true;
+    }
+
+    private synchronized boolean enableJsonMessagingProtocol() {
+        if (!sendMessage(ChatProtocol.JSON_READY)) {
+            return false;
+        }
+        structuredProtocol = true;
+        jsonMessagingProtocol = true;
+        protocolReady = true;
         return true;
     }
 
@@ -165,19 +193,22 @@ public class ClientHandler implements Runnable {
             } else {
                 sendMessage("Bienvenue " + username + " !");
             }
-            clientManager.broadcast(
+            clientManager.broadcastToReadyClients(
                     "[INFO] " + username + " a rejoint le serveur.",
                     this);
 
             String command;
             while ((command = input.readLine()) != null) {
                 if (ChatProtocol.HELLO.equals(command)) {
-                    structuredProtocol = true;
-                    sendMessage(ChatProtocol.READY);
+                    if (!enableStructuredProtocol()) {
+                        return;
+                    }
                 } else if (ChatProtocol.JSON_HELLO.equals(command)) {
                     structuredProtocol = true;
-                    jsonMessagingProtocol = true;
-                    sendMessage(ChatProtocol.JSON_READY);
+                    if (!enableJsonMessagingProtocol()) {
+                        return;
+                    }
+                    clientManager.publishPresence(userId, this, true);
                 } else if (ChatProtocol.isJsonSendRequest(command)) {
                     handleJsonMessageRequest(command);
                 } else if (DataProtocol.isJsonFrame(command)) {
@@ -657,9 +688,10 @@ public class ClientHandler implements Runnable {
                     System.err.println("Could not mark user " + userId
                             + " disconnected: " + e.getMessage());
                 }
+                clientManager.publishPresence(userId, this, false);
             });
             if (removed) {
-                clientManager.broadcast(
+                clientManager.broadcastToReadyClients(
                         "[INFO] " + username + " a quitté le serveur.",
                         null);
             }

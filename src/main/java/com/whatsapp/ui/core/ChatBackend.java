@@ -72,6 +72,9 @@ public interface ChatBackend extends AutoCloseable {
      */
     void setOnMessageReceived(Consumer<ChatMessage> listener);
 
+    default void setOnPresenceChanged(Consumer<ContactPresence> listener) {
+    }
+
     default void setOnConnectionLost(Consumer<IOException> listener) {
     }
 

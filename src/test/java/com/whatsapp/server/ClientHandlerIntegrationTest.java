@@ -10,8 +10,10 @@ import com.whatsapp.DAO.UtilisateurDAOImpl;
 import com.whatsapp.model.MessageDeliveryStatus;
 import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
+import com.whatsapp.ui.core.ChatBackend;
 import com.whatsapp.ui.core.ChatMessage;
 import com.whatsapp.ui.core.ContactItem;
+import com.whatsapp.ui.core.ContactPresence;
 import com.whatsapp.ui.core.SocketChatBackend;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,6 +38,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -230,6 +233,111 @@ class ClientHandlerIntegrationTest {
         assertEquals(MessageDeliveryStatus.DELIVERED, reopened.getLast().deliveryStatus());
         assertEquals(1, count("SELECT COUNT(*) FROM conversation"));
         assertEquals(13, count("SELECT COUNT(*) FROM message"));
+    }
+
+    @Test
+    void simultaneousLoginsBothSeeTheOtherUserOnline() throws Exception {
+        try (ExecutorService logins = Executors.newFixedThreadPool(2)) {
+            Future<SocketChatBackend> aliceLogin = logins.submit(() -> login(alice));
+            Future<SocketChatBackend> bobLogin = logins.submit(() -> login(bob));
+
+            SocketChatBackend aliceBackend = aliceLogin.get(3, TimeUnit.SECONDS);
+            SocketChatBackend bobBackend = bobLogin.get(3, TimeUnit.SECONDS);
+
+            assertTrue(onlyContact(aliceBackend, bob.getId(), "Bob", true).online());
+            assertTrue(onlyContact(bobBackend, alice.getId(), "Alice", true).online());
+        }
+    }
+
+    @Test
+    void contactPresenceUpdatesWhenAnotherUserConnectsAndDisconnects() throws Exception {
+        SocketChatBackend aliceBackend = login(alice);
+        BlockingQueue<ContactPresence> presenceEvents = new LinkedBlockingQueue<>();
+        aliceBackend.setOnPresenceChanged(presenceEvents::add);
+
+        assertFalse(onlyContact(aliceBackend, bob.getId(), "Bob", false).online());
+
+        SocketChatBackend bobBackend = login(bob);
+        ContactPresence connected = presenceEvents.poll(2, TimeUnit.SECONDS);
+        assertNotNull(connected);
+        assertEquals(new ContactPresence(bob.getId(), true), connected);
+
+        bobBackend.close();
+        assertTrue(waitForDisconnect(bob.getId()));
+        ContactPresence disconnected = presenceEvents.poll(2, TimeUnit.SECONDS);
+        assertNotNull(disconnected);
+        assertEquals(new ContactPresence(bob.getId(), false), disconnected);
+
+        SocketChatBackend reconnectedBob = login(bob);
+        ContactPresence reconnected = presenceEvents.poll(2, TimeUnit.SECONDS);
+        assertNotNull(reconnected);
+        assertEquals(new ContactPresence(bob.getId(), true), reconnected);
+    }
+
+    @Test
+    void presenceReceivedBeforeUiListenerRegistrationIsReplayed() throws Exception {
+        SocketChatBackend aliceBackend = login(alice);
+        SocketChatBackend bobBackend = login(bob);
+
+        BlockingQueue<ContactPresence> presenceEvents = new LinkedBlockingQueue<>();
+        aliceBackend.setOnPresenceChanged(presenceEvents::add);
+
+        assertEquals(new ContactPresence(bob.getId(), true),
+                presenceEvents.poll(2, TimeUnit.SECONDS));
+
+        bobBackend.close();
+        assertTrue(waitForDisconnect(bob.getId()));
+        assertEquals(new ContactPresence(bob.getId(), false),
+                presenceEvents.poll(2, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void reconnectPresenceCannotBeOverwrittenByStaleDisconnectNotification()
+            throws Exception {
+        PausingRemovalClientManager pausingManager =
+                new PausingRemovalClientManager(bob.getId());
+        clientManager = pausingManager;
+
+        SocketChatBackend aliceBackend = login(alice);
+        BlockingQueue<ContactPresence> presenceEvents = new LinkedBlockingQueue<>();
+        aliceBackend.setOnPresenceChanged(presenceEvents::add);
+
+        SocketChatBackend oldBobSession = login(bob);
+        assertEquals(new ContactPresence(bob.getId(), true),
+                presenceEvents.poll(2, TimeUnit.SECONDS));
+
+        oldBobSession.close();
+        assertTrue(pausingManager.removalPaused.await(2, TimeUnit.SECONDS));
+        SocketChatBackend newBobSession = login(bob);
+        pausingManager.allowRemovalReturn.countDown();
+
+        assertEquals(new ContactPresence(bob.getId(), false),
+                presenceEvents.poll(2, TimeUnit.SECONDS));
+        assertEquals(new ContactPresence(bob.getId(), true),
+                presenceEvents.poll(2, TimeUnit.SECONDS));
+        assertTrue(clientManager.isConnected(bob.getId()));
+        assertEquals(StatutUtilisateur.CONNECTE,
+                new UtilisateurDAOImpl().rechercher(bob.getId()).getStatut());
+
+        newBobSession.close();
+        assertTrue(waitForDisconnect(bob.getId()));
+    }
+
+    @Test
+    void duplicateLoginDoesNotChangeTheActiveUsersPresence() throws Exception {
+        SocketChatBackend aliceBackend = login(alice);
+        SocketChatBackend duplicate = new SocketChatBackend("localhost", port);
+        backends.add(duplicate);
+
+        ChatBackend.LoginResult result =
+                duplicate.loginWithResult(alice.getEmail(), alice.getMotdepasse());
+
+        assertEquals(ChatBackend.LoginStatus.SERVER_ERROR, result.status());
+        assertTrue(clientManager.isConnected(alice.getId()));
+        assertEquals(StatutUtilisateur.CONNECTE,
+                new UtilisateurDAOImpl().rechercher(alice.getId()).getStatut());
+        aliceBackend.close();
+        assertTrue(waitForDisconnect(alice.getId()));
     }
 
     @Test
@@ -576,6 +684,31 @@ class ClientHandlerIntegrationTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
+        }
+    }
+
+    private static final class PausingRemovalClientManager extends ClientManager {
+        private final int pausedUserId;
+        private final AtomicBoolean pauseNextRemoval = new AtomicBoolean(true);
+        private final CountDownLatch removalPaused = new CountDownLatch(1);
+        private final CountDownLatch allowRemovalReturn = new CountDownLatch(1);
+
+        private PausingRemovalClientManager(int pausedUserId) {
+            this.pausedUserId = pausedUserId;
+        }
+
+        @Override
+        public boolean removeClient(
+                int userId,
+                ClientHandler handler,
+                Runnable afterRemoved) {
+            boolean removed = super.removeClient(userId, handler, afterRemoved);
+            if (removed && userId == pausedUserId
+                    && pauseNextRemoval.compareAndSet(true, false)) {
+                removalPaused.countDown();
+                awaitLatch(allowRemovalReturn);
+            }
+            return removed;
         }
     }
 

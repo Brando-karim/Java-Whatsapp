@@ -6,6 +6,7 @@ import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.ContactProtocol;
 import com.whatsapp.protocol.DataProtocol;
+import com.whatsapp.protocol.PresenceProtocol;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -17,8 +18,10 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -51,6 +54,8 @@ public class SocketChatBackend implements ChatBackend {
     private final Runnable afterDisconnectStateCleared;
     private final Object lifecycleLock = new Object();
     private final Object contactsRequestLock = new Object();
+    private final Object presenceLock = new Object();
+    private final Map<Integer, ContactPresence> presenceStates = new HashMap<>();
     private final ExecutorService writer = Executors.newSingleThreadExecutor(
             runnable -> daemonThread(runnable, "chat-socket-writer"));
     private final ConcurrentMap<String, PendingRequest> pendingRequests =
@@ -63,6 +68,7 @@ public class SocketChatBackend implements ChatBackend {
     private volatile String currentUserName = "Moi";
     private volatile AuthenticatedUser authenticatedUser;
     private volatile Consumer<ChatMessage> messageListener;
+    private volatile Consumer<ContactPresence> presenceListener;
     private volatile Consumer<IOException> connectionLostListener;
     private volatile LegacyContactsPending contactsPending;
     private volatile boolean authenticated;
@@ -207,6 +213,9 @@ public class SocketChatBackend implements ChatBackend {
                 activeGeneration = generation;
                 keepConnection = true;
             }
+            synchronized (presenceLock) {
+                presenceStates.clear();
+            }
 
             BufferedReader readerInput = candidateInput;
             Thread reader = daemonThread(
@@ -337,6 +346,17 @@ public class SocketChatBackend implements ChatBackend {
     }
 
     @Override
+    public void setOnPresenceChanged(Consumer<ContactPresence> listener) {
+        synchronized (presenceLock) {
+            presenceListener = listener;
+            if (listener != null) {
+                presenceStates.values().forEach(
+                        presence -> notifyPresenceListener(listener, presence));
+            }
+        }
+    }
+
+    @Override
     public void setOnConnectionLost(Consumer<IOException> listener) {
         connectionLostListener = listener;
     }
@@ -389,6 +409,10 @@ public class SocketChatBackend implements ChatBackend {
                 if (!isCurrentSession(source, generation)) {
                     break;
                 }
+                if (PresenceProtocol.isPresenceFrame(line)) {
+                    handlePresenceEvent(PresenceProtocol.decode(line), generation);
+                    continue;
+                }
                 if (ChatProtocol.isJsonMessageFrame(line)) {
                     handleJsonMessageFrame(
                             ChatProtocol.decodeJsonServerFrame(line), generation);
@@ -433,6 +457,32 @@ public class SocketChatBackend implements ChatBackend {
                 }
             }
             handleDisconnect(source, generation, failure);
+        }
+    }
+
+    private void handlePresenceEvent(
+            PresenceProtocol.ContactPresence event,
+            long generation) {
+        if (!isCurrentGeneration(generation)) {
+            return;
+        }
+        ContactPresence presence = new ContactPresence(event.userId(), event.online());
+        synchronized (presenceLock) {
+            presenceStates.put(presence.userId(), presence);
+            Consumer<ContactPresence> listener = presenceListener;
+            if (listener != null) {
+                notifyPresenceListener(listener, presence);
+            }
+        }
+    }
+
+    private static void notifyPresenceListener(
+            Consumer<ContactPresence> listener,
+            ContactPresence presence) {
+        try {
+            listener.accept(presence);
+        } catch (RuntimeException e) {
+            System.err.println("Presence listener failed: " + e.getMessage());
         }
     }
 

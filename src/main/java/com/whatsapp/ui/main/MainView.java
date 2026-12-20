@@ -4,6 +4,7 @@ import com.whatsapp.ui.chat.MessageBubble;
 import com.whatsapp.ui.core.ChatBackend;
 import com.whatsapp.ui.core.ChatMessage;
 import com.whatsapp.ui.core.ContactItem;
+import com.whatsapp.ui.core.ContactPresence;
 import com.whatsapp.ui.group.CreateGroupDialog;
 import javafx.application.Platform;
 import javafx.concurrent.Task;
@@ -22,8 +23,10 @@ import javafx.scene.layout.VBox;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Main window: contacts on the left, conversation on the right. */
@@ -36,6 +39,7 @@ public class MainView {
     private final TextField input = new TextField();
     private final Button sendButton = new Button("Envoyer");
     private final ObservableList<ContactItem> contacts = FXCollections.observableArrayList();
+    private final Map<Integer, Boolean> presenceOverrides = new HashMap<>();
     private final Label contactsPlaceholder = new Label("Chargement des contacts...");
     private final Set<Integer> visibleMessageIds = new HashSet<>();
     private final Runnable onReauthenticationRequested;
@@ -57,6 +61,11 @@ public class MainView {
         backend.setOnMessageReceived(m -> Platform.runLater(() -> {
             if (!disposed) {
                 onMessageReceived(m);
+            }
+        }));
+        backend.setOnPresenceChanged(presence -> Platform.runLater(() -> {
+            if (!disposed) {
+                onPresenceChanged(presence);
             }
         }));
         backend.setOnConnectionLost(error -> Platform.runLater(() -> {
@@ -82,6 +91,7 @@ public class MainView {
         }
         disposed = true;
         backend.setOnMessageReceived(null);
+        backend.setOnPresenceChanged(null);
         backend.setOnConnectionLost(null);
     }
 
@@ -136,7 +146,9 @@ public class MainView {
             }
         };
         task.setOnSucceeded(event -> {
-            contacts.setAll(task.getValue());
+            contacts.setAll(task.getValue().stream()
+                    .map(this::applyPresenceOverride)
+                    .toList());
             contactsPlaceholder.setText(
                     contacts.isEmpty() ? "Aucun contact disponible." : "");
         });
@@ -146,6 +158,28 @@ public class MainView {
         Thread loader = new Thread(task, "chat-contacts");
         loader.setDaemon(true);
         loader.start();
+    }
+
+    private ContactItem applyPresenceOverride(ContactItem contact) {
+        if (contact.userId() == null) {
+            return contact;
+        }
+        Boolean online = presenceOverrides.get(contact.userId());
+        return online == null
+                ? contact
+                : ContactItem.serverUser(contact.userId(), contact.name(), online);
+    }
+
+    private void onPresenceChanged(ContactPresence presence) {
+        presenceOverrides.put(presence.userId(), presence.online());
+        for (int index = 0; index < contacts.size(); index++) {
+            ContactItem contact = contacts.get(index);
+            if (presence.userId() == contact.userId()) {
+                contacts.set(index, ContactItem.serverUser(
+                        contact.userId(), contact.name(), presence.online()));
+                return;
+            }
+        }
     }
 
     private BorderPane buildChatPane() {

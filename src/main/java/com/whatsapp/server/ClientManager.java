@@ -1,6 +1,8 @@
 
 package com.whatsapp.server;
 
+import com.whatsapp.protocol.PresenceProtocol;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -74,6 +76,20 @@ public class ClientManager {
         return clients.containsKey(userId);
     }
 
+    public void publishPresence(int userId, ClientHandler session, boolean online) {
+        synchronized (userLifecycleLock(userId)) {
+            if (online ? clients.get(userId) != session : clients.containsKey(userId)) {
+                return;
+            }
+            String event = PresenceProtocol.encode(userId, online);
+            for (ClientHandler client : clients.values()) {
+                if (client != session) {
+                    client.sendPresence(event);
+                }
+            }
+        }
+    }
+
     public int getConnectedClientsCount() {
         return clients.size();
     }
@@ -98,6 +114,14 @@ public class ClientManager {
 
             if (client != excludedClient) {
                 client.sendMessage(message);
+            }
+        }
+    }
+
+    public void broadcastToReadyClients(String message, ClientHandler excludedClient) {
+        for (ClientHandler client : clients.values()) {
+            if (client != excludedClient) {
+                client.sendToReadyClient(message);
             }
         }
     }
