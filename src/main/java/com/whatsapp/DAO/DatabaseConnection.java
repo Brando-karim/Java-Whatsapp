@@ -23,6 +23,7 @@ public class DatabaseConnection {
             Connection connexion = DriverManager.getConnection("jdbc:sqlite:" + databasePath);
             try (var statement = connexion.createStatement()) {
                 statement.execute("PRAGMA busy_timeout = 5000");
+                statement.execute("PRAGMA foreign_keys = ON");
             }
             return connexion;
 

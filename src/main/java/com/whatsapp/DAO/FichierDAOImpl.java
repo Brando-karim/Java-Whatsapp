@@ -1,4 +1,3 @@
-
 package com.whatsapp.DAO;
 
 import com.whatsapp.model.Fichier;
@@ -6,135 +5,209 @@ import com.whatsapp.model.Fichier;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
 public class FichierDAOImpl implements IFichierDAO {
 
-    @Override
-    public void ajouter(Fichier f, int messageId) {
-        String sql = "INSERT INTO fichier "
-                + "(message_id, nom, chemin, format, taille) "
-                + "VALUES (?, ?, ?, ?, ?)";
+    private static final String SELECT_ATTACHMENT =
+            "SELECT id, message_id, sender_id, nom, chemin, format, taille, "
+                    + "mime_type, storage_reference, type_piece_jointe FROM fichier ";
 
+    @Override
+    public void ajouter(Fichier f, int messageId) throws SQLException {
+        if (f == null || messageId <= 0) {
+            throw new SQLException("Invalid attachment or message.");
+        }
         try (Connection con = DatabaseConnection.seConnecter()) {
             if (con == null) {
-                System.out.println("Connexion à la base impossible.");
-                return;
+                throw new SQLException("Unable to connect to the attachment database.");
+            }
+            int senderId;
+            try (PreparedStatement findSender = con.prepareStatement(
+                    "SELECT expediteur_id FROM message WHERE id = ?")) {
+                findSender.setInt(1, messageId);
+                try (ResultSet rs = findSender.executeQuery()) {
+                    if (!rs.next()) {
+                        throw new SQLException("Attachment message does not exist.");
+                    }
+                    senderId = rs.getInt("expediteur_id");
+                }
+            }
+            if (f.getSenderId() > 0 && f.getSenderId() != senderId) {
+                throw new SQLException("Attachment sender does not match message.");
             }
 
+            String sql = "INSERT INTO fichier "
+                    + "(message_id, sender_id, nom, chemin, format, taille, "
+                    + "mime_type, storage_reference, type_piece_jointe) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
             try (PreparedStatement ps = con.prepareStatement(
                     sql, Statement.RETURN_GENERATED_KEYS)) {
-
                 ps.setInt(1, messageId);
-                ps.setString(2, f.getNom());
-                ps.setString(3, f.getChemin());
-                ps.setString(4, f.getFormat());
-                ps.setDouble(5, f.getTaille());
-                ps.executeUpdate();
-
+                ps.setInt(2, senderId);
+                ps.setString(3, f.getNom());
+                ps.setString(4, f.getChemin());
+                ps.setString(5, f.getFormat());
+                ps.setDouble(6, f.getTaille());
+                ps.setString(7, resolveMimeType(f.getMimeType(), f.getFormat()));
+                ps.setString(8, resolveStorageReference(
+                        f.getStorageReference(), f.getChemin()));
+                ps.setString(9, resolveAttachmentType(
+                        f.getAttachmentType(), f.getMimeType(), f.getFormat()));
+                if (ps.executeUpdate() != 1) {
+                    throw new SQLException("Could not persist attachment.");
+                }
                 try (ResultSet rs = ps.getGeneratedKeys()) {
-                    if (rs.next()) {
-                        f.setId(rs.getInt(1));
+                    if (!rs.next()) {
+                        throw new SQLException("SQLite did not return an attachment ID.");
                     }
+                    f.setId(rs.getInt(1));
+                    f.setMessageId(messageId);
+                    f.setSenderId(senderId);
                 }
             }
-
-        } catch (Exception e) {
-            e.printStackTrace();
         }
     }
 
     @Override
-    public Fichier rechercher(int id) {
-        String sql = "SELECT id, nom, chemin, format, taille "
-                + "FROM fichier WHERE id = ?";
-
-        Fichier f = null;
-
+    public Fichier rechercher(int id) throws SQLException {
         try (Connection con = DatabaseConnection.seConnecter()) {
             if (con == null) {
-                System.out.println("Connexion à la base impossible.");
-                return null;
+                throw new SQLException("Unable to connect to the attachment database.");
             }
-
-            try (PreparedStatement ps = con.prepareStatement(sql)) {
+            try (PreparedStatement ps = con.prepareStatement(
+                    SELECT_ATTACHMENT + "WHERE id = ?")) {
                 ps.setInt(1, id);
-
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
-                        f = new Fichier(
-                                rs.getInt("id"),
-                                rs.getString("nom"),
-                                rs.getString("chemin"),
-                                rs.getString("format"),
-                                rs.getDouble("taille")
-                        );
+                        return creerFichier(rs);
                     }
                 }
             }
-
-        } catch (Exception e) {
-            e.printStackTrace();
         }
-
-        return f;
+        return null;
     }
 
     @Override
-    public List<Fichier> afficherParMessage(int messageId) {
-        String sql = "SELECT id, nom, chemin, format, taille "
-                + "FROM fichier WHERE message_id = ?";
-
+    public List<Fichier> afficherParMessage(int messageId) throws SQLException {
         List<Fichier> result = new ArrayList<>();
-
         try (Connection con = DatabaseConnection.seConnecter()) {
             if (con == null) {
-                System.out.println("Connexion à la base impossible.");
-                return result;
+                throw new SQLException("Unable to connect to the attachment database.");
             }
-
-            try (PreparedStatement ps = con.prepareStatement(sql)) {
+            try (PreparedStatement ps = con.prepareStatement(
+                    SELECT_ATTACHMENT + "WHERE message_id = ? ORDER BY id")) {
                 ps.setInt(1, messageId);
-
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        result.add(new Fichier(
-                                rs.getInt("id"),
-                                rs.getString("nom"),
-                                rs.getString("chemin"),
-                                rs.getString("format"),
-                                rs.getDouble("taille")
-                        ));
+                        result.add(creerFichier(rs));
                     }
                 }
             }
-
-        } catch (Exception e) {
-            e.printStackTrace();
         }
-
         return result;
     }
 
     @Override
-    public void supprimer(int id) {
-        String sql = "DELETE FROM fichier WHERE id = ?";
-
+    public List<Fichier> afficherParExpediteur(int senderId) throws SQLException {
+        List<Fichier> result = new ArrayList<>();
         try (Connection con = DatabaseConnection.seConnecter()) {
             if (con == null) {
-                System.out.println("Connexion à la base impossible.");
-                return;
+                throw new SQLException("Unable to connect to the attachment database.");
             }
+            try (PreparedStatement ps = con.prepareStatement(
+                    SELECT_ATTACHMENT + "WHERE sender_id = ? ORDER BY id")) {
+                ps.setInt(1, senderId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        result.add(creerFichier(rs));
+                    }
+                }
+            }
+        }
+        return result;
+    }
 
-            try (PreparedStatement ps = con.prepareStatement(sql)) {
+    @Override
+    public void supprimer(int id) throws SQLException {
+        try (Connection con = DatabaseConnection.seConnecter()) {
+            if (con == null) {
+                throw new SQLException("Unable to connect to the attachment database.");
+            }
+            try (PreparedStatement ps = con.prepareStatement(
+                    "DELETE FROM fichier WHERE id = ?")) {
                 ps.setInt(1, id);
                 ps.executeUpdate();
             }
-
-        } catch (Exception e) {
-            e.printStackTrace();
         }
+    }
+
+    private static Fichier creerFichier(ResultSet rs) throws SQLException {
+        return new Fichier(
+                rs.getInt("id"),
+                rs.getInt("message_id"),
+                rs.getInt("sender_id"),
+                rs.getString("nom"),
+                rs.getString("chemin"),
+                rs.getString("format"),
+                rs.getDouble("taille"),
+                rs.getString("mime_type"),
+                rs.getString("storage_reference"),
+                rs.getString("type_piece_jointe"));
+    }
+
+    private static String resolveMimeType(String mimeType, String format) {
+        if (mimeType != null && !mimeType.isBlank()) {
+            return mimeType.trim();
+        }
+        if (format == null || format.isBlank()) {
+            return "application/octet-stream";
+        }
+        String normalized = format.trim().toLowerCase();
+        if (normalized.contains("/")) {
+            return normalized;
+        }
+        return switch (normalized) {
+            case "jpg", "jpeg" -> "image/jpeg";
+            case "png" -> "image/png";
+            case "gif" -> "image/gif";
+            case "webp" -> "image/webp";
+            case "svg" -> "image/svg+xml";
+            case "pdf" -> "application/pdf";
+            case "txt" -> "text/plain";
+            case "doc" -> "application/msword";
+            case "docx" ->
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case "zip" -> "application/zip";
+            default -> "application/octet-stream";
+        };
+    }
+
+    private static String resolveStorageReference(String reference, String path) {
+        if (reference != null && !reference.isBlank()) {
+            return reference.trim();
+        }
+        return path;
+    }
+
+    private static String resolveAttachmentType(
+            String attachmentType,
+            String mimeType,
+            String format) {
+        if (attachmentType != null && !attachmentType.isBlank()) {
+            return attachmentType.trim().toUpperCase();
+        }
+        String resolvedMime = resolveMimeType(mimeType, format).toLowerCase();
+        if (resolvedMime.startsWith("image/")) {
+            return "IMAGE";
+        }
+        if (resolvedMime.startsWith("text/")
+                || resolvedMime.startsWith("application/")) {
+            return "DOCUMENT";
+        }
+        return "OTHER";
     }
 }
