@@ -23,6 +23,10 @@ class DataProtocolTest {
         DataProtocol.Request history = DataProtocol.decodeRequest(
                 DataProtocol.encodeHistoryRequest("history-1", 7, 100));
         assertEquals(new DataProtocol.HistoryRequest("history-1", 7, 100), history);
+
+        DataProtocol.Request addContact = DataProtocol.decodeRequest(
+                DataProtocol.encodeAddContactRequest("add-1", 7));
+        assertEquals(new DataProtocol.AddContactRequest("add-1", 7), addContact);
     }
 
     @Test
@@ -33,6 +37,13 @@ class DataProtocolTest {
         DataProtocol.ContactItemResponse decodedContact =
                 assertInstanceOf(DataProtocol.ContactItemResponse.class, contact);
         assertEquals(new ContactInfo(8, "Zoë 李", true), decodedContact.contact());
+
+        DataProtocol.Response added = DataProtocol.decodeResponse(
+                DataProtocol.encodeAddContactOk(
+                        "add-2", new ContactInfo(8, "Zoë 李", true)));
+        DataProtocol.AddContactOk decodedAdded =
+                assertInstanceOf(DataProtocol.AddContactOk.class, added);
+        assertEquals(new ContactInfo(8, "Zoë 李", true), decodedAdded.contact());
 
         ChatMessageInfo message = new ChatMessageInfo(
                 13, 2, 8, 7, "Zoë 李", "hello", sentAt, false,

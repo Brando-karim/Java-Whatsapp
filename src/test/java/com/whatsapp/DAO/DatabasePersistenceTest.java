@@ -172,8 +172,8 @@ class DatabasePersistenceTest {
         assertEquals("+15551234567", updated.getTelephone());
         assertEquals("profiles/alice-renamed.png", updated.getPhotoProfil());
 
-        users.ajouterContact(alice.getId(), bob.getId());
-        users.ajouterContact(alice.getId(), bob.getId());
+        assertTrue(users.ajouterContact(alice.getId(), bob.getId()));
+        assertFalse(users.ajouterContact(alice.getId(), bob.getId()));
         assertTrue(users.estContact(alice.getId(), bob.getId()));
         assertEquals(1, users.afficherContacts(alice.getId()).size());
         users.supprimerContact(alice.getId(), bob.getId());

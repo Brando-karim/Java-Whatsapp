@@ -2,11 +2,14 @@
 package com.whatsapp.server;
 
 import com.whatsapp.DAO.CreationTables;
+import com.whatsapp.network.NetworkConfig;
 
 import java.io.IOException;
 import java.sql.SQLException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -14,6 +17,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.RejectedExecutionException;
 
 public class Server {
+
+    public static final String DEFAULT_HOST = "0.0.0.0";
+    public static final int DEFAULT_PORT = 5000;
 
     public static void main(String[] args) {
 
@@ -33,30 +39,41 @@ public class Server {
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(50));
 
-        int port = Integer.getInteger("whatsapp.server.port", 5000);
-        try (ServerSocket serverSocket = new ServerSocket(port)) {
+        try {
+            String host = NetworkConfig.readHost(DEFAULT_HOST);
+            int port = NetworkConfig.readPort(DEFAULT_PORT);
+            try (ServerSocket serverSocket = new ServerSocket(
+                    port, 50, InetAddress.getByName(host))) {
 
-            System.out.println("Serveur démarré sur le port " + port + " !");
-            System.out.println("En attente des clients...");
+                System.out.println("Serveur démarré sur " + host + ":" + port + " !");
+                System.out.println("En attente des clients...");
 
-            while (true) {
+                while (true) {
 
-                Socket clientSocket = serverSocket.accept();
+                    Socket clientSocket = serverSocket.accept();
 
-                System.out.println("Nouveau client connecté !");
+                    System.out.println("Nouveau client connecté !");
 
-                ClientHandler handler = new ClientHandler(clientSocket, clientManager);
+                    ClientHandler handler = new ClientHandler(clientSocket, clientManager);
 
-                try {
-                    threadPool.execute(handler);
+                    try {
+                        threadPool.execute(handler);
 
-                } catch (RejectedExecutionException e) {
+                    } catch (RejectedExecutionException e) {
 
-                    System.out.println("Serveur indisponible : connexion refusée.");
+                        System.out.println("Serveur indisponible : connexion refusée.");
 
-                    clientSocket.close();
+                        clientSocket.close();
+                    }
                 }
             }
+        } catch (UnknownHostException e) {
+
+            System.out.println("Adresse serveur invalide : " + e.getMessage());
+
+        } catch (IllegalArgumentException e) {
+
+            System.out.println("Configuration réseau invalide : " + e.getMessage());
 
         } catch (IOException e) {
 

@@ -30,6 +30,13 @@ public final class DataProtocol {
         return write(frame);
     }
 
+    public static String encodeAddContactRequest(String requestId, int contactId) {
+        requirePositive(contactId, "contact ID");
+        ObjectNode frame = baseRequest("ADD_CONTACT_REQUEST", requestId);
+        frame.put("contactId", contactId);
+        return write(frame);
+    }
+
     public static String encodeHistoryRequest(String requestId, int contactId, int limit) {
         requirePositive(contactId, "contact ID");
         if (limit < 1 || limit > DEFAULT_HISTORY_LIMIT) {
@@ -47,6 +54,8 @@ public final class DataProtocol {
         String requestId = requiredRequestId(frame);
         return switch (type) {
             case "CONTACTS_REQUEST" -> new ContactsRequest(requestId);
+            case "ADD_CONTACT_REQUEST" -> new AddContactRequest(
+                    requestId, requiredPositiveInt(frame, "contactId"));
             case "HISTORY_REQUEST" -> {
                 int contactId = requiredPositiveInt(frame, "contactId");
                 int limit = requiredPositiveInt(frame, "limit");
@@ -73,6 +82,14 @@ public final class DataProtocol {
 
     public static String encodeContactsEnd(String requestId) {
         return write(baseResponse("CONTACTS_END", requestId));
+    }
+
+    public static String encodeAddContactOk(String requestId, ContactInfo contact) {
+        ObjectNode frame = baseResponse("ADD_CONTACT_OK", requestId);
+        frame.put("id", contact.id());
+        frame.put("displayNameBase64", encodeText(contact.displayName()));
+        frame.put("online", contact.online());
+        return write(frame);
     }
 
     public static String encodeHistoryBegin(String requestId, int contactId) {
@@ -135,6 +152,16 @@ public final class DataProtocol {
                         requestId, new ContactInfo(id, name, online.booleanValue()));
             }
             case "CONTACTS_END" -> new ContactsEnd(requestId);
+            case "ADD_CONTACT_OK" -> {
+                int id = requiredPositiveInt(frame, "id");
+                String name = decodeText(requiredText(frame, "displayNameBase64"));
+                JsonNode online = frame.get("online");
+                if (name.isBlank() || online == null || !online.isBoolean()) {
+                    throw new IOException("Malformed added contact record.");
+                }
+                yield new AddContactOk(
+                        requestId, new ContactInfo(id, name, online.booleanValue()));
+            }
             case "HISTORY_BEGIN" -> new HistoryBegin(
                     requestId, requiredPositiveInt(frame, "contactId"));
             case "HISTORY_ITEM" -> new HistoryItemResponse(
@@ -289,18 +316,21 @@ public final class DataProtocol {
         }
     }
 
-    public sealed interface Request permits ContactsRequest, HistoryRequest {
+    public sealed interface Request permits ContactsRequest, AddContactRequest, HistoryRequest {
         String requestId();
     }
 
     public record ContactsRequest(String requestId) implements Request {
     }
 
+    public record AddContactRequest(String requestId, int contactId) implements Request {
+    }
+
     public record HistoryRequest(String requestId, int contactId, int limit) implements Request {
     }
 
     public sealed interface Response permits ContactsBegin, ContactItemResponse, ContactsEnd,
-            HistoryBegin, HistoryItemResponse, HistoryEnd, ErrorResponse {
+            AddContactOk, HistoryBegin, HistoryItemResponse, HistoryEnd, ErrorResponse {
         String requestId();
     }
 
@@ -311,6 +341,9 @@ public final class DataProtocol {
     }
 
     public record ContactsEnd(String requestId) implements Response {
+    }
+
+    public record AddContactOk(String requestId, ContactInfo contact) implements Response {
     }
 
     public record HistoryBegin(String requestId, int contactId) implements Response {

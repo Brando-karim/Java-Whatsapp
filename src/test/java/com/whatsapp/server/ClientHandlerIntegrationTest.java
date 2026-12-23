@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -153,6 +154,52 @@ class ClientHandlerIntegrationTest {
                     (AuthenticationProtocol.Response.Failure) passwordResponse;
             assertEquals("INCORRECT_PASSWORD", password.code());
             assertFalse(password.message().contains("wrong-password"));
+        }
+    }
+
+    @Test
+    void addContactRequestValidatesAndPersistsDirectedRelationship() throws Exception {
+        try (Socket socket = new Socket("localhost", port);
+             var input = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(socket.getInputStream()));
+             var output = new java.io.PrintWriter(
+                     socket.getOutputStream(), true)) {
+            output.println(AuthenticationProtocol.encodeRequest(
+                    alice.getEmail(), alice.getMotdepasse()));
+            AuthenticationProtocol.Response authentication =
+                    AuthenticationProtocol.decodeResponse(input.readLine());
+            assertInstanceOf(
+                    AuthenticationProtocol.Response.Success.class, authentication);
+
+            output.println(ChatProtocol.HELLO);
+            assertEquals(ChatProtocol.READY, input.readLine());
+            output.println(ChatProtocol.JSON_HELLO);
+            assertEquals(ChatProtocol.JSON_READY, input.readLine());
+
+            output.println(DataProtocol.encodeAddContactRequest("add-1", bob.getId()));
+            DataProtocol.Response added =
+                    DataProtocol.decodeResponse(input.readLine());
+            DataProtocol.AddContactOk addedContact =
+                    assertInstanceOf(DataProtocol.AddContactOk.class, added);
+            assertEquals(bob.getId(), addedContact.contact().id());
+            assertEquals("Bob", addedContact.contact().displayName());
+            assertFalse(addedContact.contact().online());
+            assertTrue(new UtilisateurDAOImpl().estContact(
+                    alice.getId(), bob.getId()));
+
+            output.println(DataProtocol.encodeAddContactRequest("add-2", bob.getId()));
+            DataProtocol.ErrorResponse duplicate =
+                    assertInstanceOf(
+                            DataProtocol.ErrorResponse.class,
+                            DataProtocol.decodeResponse(input.readLine()));
+            assertEquals("ALREADY_CONTACT", duplicate.code());
+
+            output.println(DataProtocol.encodeAddContactRequest("add-3", 999_999));
+            DataProtocol.ErrorResponse missing =
+                    assertInstanceOf(
+                            DataProtocol.ErrorResponse.class,
+                            DataProtocol.decodeResponse(input.readLine()));
+            assertEquals("INVALID_CONTACT", missing.code());
         }
     }
 

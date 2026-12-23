@@ -303,7 +303,7 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
     }
 
     @Override
-    public void ajouterContact(int utilisateurId, int contactId) throws SQLException {
+    public boolean ajouterContact(int utilisateurId, int contactId) throws SQLException {
         if (utilisateurId <= 0 || contactId <= 0 || utilisateurId == contactId) {
             throw new SQLException("Invalid contact relationship.");
         }
@@ -318,7 +318,7 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
                 ps.setInt(1, utilisateurId);
                 ps.setInt(2, contactId);
                 ps.setString(3, java.time.LocalDateTime.now().toString());
-                ps.executeUpdate();
+                return ps.executeUpdate() > 0;
             }
         }
     }
