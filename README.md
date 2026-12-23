@@ -22,3 +22,31 @@ Run the test suite with:
 ```sh
 mvn test
 ```
+
+## Database persistence
+
+`CreationTables.creerTablesOuLever()` runs the additive schema migration at startup.
+The migration preserves existing `utilisateur`, `message`, and `fichier` rows while adding
+the following database capabilities:
+
+- `utilisateur.telephone` stores a normalized international phone number and has a
+  partial unique index. Existing email accounts remain valid, and email authentication
+  continues to work. `email` is nullable so new phone-based accounts do not require an
+  email address.
+- `utilisateur.photo_profil` stores a path or storage reference to an image outside
+  SQLite. `nom` remains the display name.
+- `contact` stores directed user-to-user relationships with a composite primary key,
+  foreign keys, and a contact-id index. `UtilisateurDAOImpl` exposes add, remove,
+  lookup, and list operations.
+- `fichier` stores attachment metadata for messages: file name, legacy format, MIME type,
+  file size, storage reference, attachment type, message ID, and sender ID. Message and
+  sender relationships use foreign keys. Existing `fichier` rows are copied to the
+  migrated table and receive the legacy `format` as `mime_type` and `chemin` as
+  `storage_reference`.
+
+`UtilisateurDAOImpl.rechercherParTelephone()` normalizes spaces, parentheses, hyphens,
+and `00` prefixes before lookup. `modifierProfil()` updates display name, phone number,
+and profile-picture reference. `FichierDAOImpl` exposes retrieval by message and sender.
+
+The existing `afficherContactsExcluant()` behavior remains available for server
+compatibility; explicit relationship queries use `afficherContacts()`.

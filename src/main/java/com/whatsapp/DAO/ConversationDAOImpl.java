@@ -32,6 +32,9 @@ public class ConversationDAOImpl implements IConversationDAO {
         String sqlParticipant =
                 "INSERT INTO participant (conversation_id, utilisateur_id, dateAdhesion, role) "
                         + "VALUES (?, ?, ?, ?)";
+        String sqlPair =
+                "INSERT INTO private_conversation_pair "
+                        + "(user1_id, user2_id, conversation_id) VALUES (?, ?, ?)";
 
         try (Connection con = DatabaseConnection.seConnecter()) {
 
@@ -73,6 +76,15 @@ public class ConversationDAOImpl implements IConversationDAO {
 
                     ps.setInt(2, cp.getUtilisateur2().getId());
                     ps.setString(3, LocalDateTime.now().toString());
+                    ps.executeUpdate();
+                }
+
+                try (PreparedStatement ps = con.prepareStatement(sqlPair)) {
+                    int user1 = cp.getUtilisateur1().getId();
+                    int user2 = cp.getUtilisateur2().getId();
+                    ps.setInt(1, Math.min(user1, user2));
+                    ps.setInt(2, Math.max(user1, user2));
+                    ps.setInt(3, c.getId());
                     ps.executeUpdate();
                 }
 
@@ -247,6 +259,8 @@ public class ConversationDAOImpl implements IConversationDAO {
 
         String sqlConversation =
                 "DELETE FROM conversation WHERE id = ?";
+        String sqlPair =
+                "DELETE FROM private_conversation_pair WHERE conversation_id = ?";
 
         try (Connection con = DatabaseConnection.seConnecter()) {
 
@@ -272,6 +286,11 @@ public class ConversationDAOImpl implements IConversationDAO {
                 }
 
                 try (PreparedStatement ps = con.prepareStatement(sqlConversation)) {
+                    ps.setInt(1, id);
+                    ps.executeUpdate();
+                }
+
+                try (PreparedStatement ps = con.prepareStatement(sqlPair)) {
                     ps.setInt(1, id);
                     ps.executeUpdate();
                 }

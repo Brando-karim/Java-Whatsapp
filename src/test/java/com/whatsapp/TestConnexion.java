@@ -11,7 +11,7 @@ import java.sql.Connection;
 
 public class TestConnexion {
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
 
         // 1. Tester la connexion à la base
         try (Connection connexion = DatabaseConnection.seConnecter()) {

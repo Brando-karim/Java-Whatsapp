@@ -9,8 +9,10 @@ import java.sql.PreparedStatement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class CreationTables {
 
@@ -39,9 +41,12 @@ public class CreationTables {
                                 st.execute("CREATE TABLE IF NOT EXISTS utilisateur ("
                                                 + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
                                                 + "nom TEXT NOT NULL, "
-                                                + "email TEXT NOT NULL UNIQUE, "
+                                                + "email TEXT UNIQUE, "
                                                 + "motdepasse TEXT NOT NULL, "
-                                                + "statut TEXT NOT NULL)");
+                                                + "statut TEXT NOT NULL, "
+                                                + "telephone TEXT UNIQUE, "
+                                                + "photo_profil TEXT)");
+                                migrateUtilisateurTable(c, st);
 
                                 st.execute("CREATE TABLE IF NOT EXISTS conversation ("
                                                 + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -69,10 +74,12 @@ public class CreationTables {
                                                 + "client_request_id TEXT, "
                                                 + "delivery_status TEXT NOT NULL DEFAULT 'UNKNOWN')");
 
-                                ensureColumn(st, "lu", "INTEGER NOT NULL DEFAULT 0");
-                                ensureColumn(st, "client_request_id", "TEXT");
+                                ensureColumn(st, "message", "lu",
+                                                "INTEGER NOT NULL DEFAULT 0");
+                                ensureColumn(st, "message", "client_request_id", "TEXT");
                                 ensureColumn(
                                                 st,
+                                                "message",
                                                 "delivery_status",
                                                 "TEXT NOT NULL DEFAULT 'UNKNOWN'");
                                 st.execute("CREATE UNIQUE INDEX IF NOT EXISTS "
@@ -89,13 +96,42 @@ public class CreationTables {
 
                                 mergeLegacyPrivateConversations(c);
 
+                                st.execute("CREATE TABLE IF NOT EXISTS contact ("
+                                                + "utilisateur_id INTEGER NOT NULL, "
+                                                + "contact_id INTEGER NOT NULL, "
+                                                + "date_ajout TEXT NOT NULL, "
+                                                + "PRIMARY KEY (utilisateur_id, contact_id), "
+                                                + "CHECK (utilisateur_id <> contact_id), "
+                                                + "FOREIGN KEY (utilisateur_id) "
+                                                + "REFERENCES utilisateur(id) ON DELETE CASCADE, "
+                                                + "FOREIGN KEY (contact_id) "
+                                                + "REFERENCES utilisateur(id) ON DELETE CASCADE)");
+                                st.execute("CREATE INDEX IF NOT EXISTS "
+                                                + "idx_contact_contact_id "
+                                                + "ON contact (contact_id)");
+
                                 st.execute("CREATE TABLE IF NOT EXISTS fichier ("
                                                 + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
                                                 + "message_id INTEGER NOT NULL, "
+                                                + "sender_id INTEGER, "
                                                 + "nom TEXT NOT NULL, "
                                                 + "chemin TEXT NOT NULL, "
                                                 + "format TEXT, "
-                                                + "taille REAL)");
+                                                + "taille REAL, "
+                                                + "mime_type TEXT, "
+                                                + "storage_reference TEXT, "
+                                                + "type_piece_jointe TEXT NOT NULL DEFAULT 'OTHER', "
+                                                + "FOREIGN KEY (message_id) "
+                                                + "REFERENCES message(id) ON DELETE CASCADE, "
+                                                + "FOREIGN KEY (sender_id) "
+                                                + "REFERENCES utilisateur(id) ON DELETE SET NULL)");
+                                migrateFichierTable(c, st);
+                                st.execute("CREATE INDEX IF NOT EXISTS "
+                                                + "idx_fichier_message_id "
+                                                + "ON fichier (message_id)");
+                                st.execute("CREATE INDEX IF NOT EXISTS "
+                                                + "idx_fichier_sender_id "
+                                                + "ON fichier (sender_id)");
 
                                 c.commit();
                         } catch (SQLException e) {
@@ -246,15 +282,163 @@ public class CreationTables {
                 return minimum + ":" + maximum;
         }
 
-        private static void ensureColumn(Statement statement, String column, String definition)
-                        throws SQLException {
-                try (ResultSet rs = statement.executeQuery("PRAGMA table_info(message)")) {
+        private static void migrateUtilisateurTable(
+                        Connection connection,
+                        Statement statement) throws SQLException {
+                Set<String> columns = tableColumns(statement, "utilisateur");
+                boolean emailNullable = isColumnNullable(
+                                statement, "utilisateur", "email");
+                if (columns.contains("telephone")
+                                && columns.contains("photo_profil")
+                                && emailNullable) {
+                        return;
+                }
+
+                statement.execute("DROP TABLE IF EXISTS utilisateur_migration");
+                statement.execute("CREATE TABLE utilisateur_migration ("
+                                + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                                + "nom TEXT NOT NULL, "
+                                + "email TEXT UNIQUE, "
+                                + "motdepasse TEXT NOT NULL, "
+                                + "statut TEXT NOT NULL, "
+                                + "telephone TEXT UNIQUE, "
+                                + "photo_profil TEXT)");
+                String telephoneExpression = columns.contains("telephone")
+                                ? "telephone"
+                                : "NULL";
+                String photoExpression = columns.contains("photo_profil")
+                                ? "photo_profil"
+                                : "NULL";
+                statement.execute("INSERT INTO utilisateur_migration "
+                                + "(id, nom, email, motdepasse, statut, telephone, photo_profil) "
+                                + "SELECT id, nom, email, motdepasse, statut, "
+                                + telephoneExpression + ", " + photoExpression
+                                + " FROM utilisateur");
+                statement.execute("DROP TABLE utilisateur");
+                statement.execute("ALTER TABLE utilisateur_migration "
+                                + "RENAME TO utilisateur");
+                statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS "
+                                + "idx_utilisateur_telephone "
+                                + "ON utilisateur (telephone) "
+                                + "WHERE telephone IS NOT NULL");
+        }
+
+        private static void migrateFichierTable(
+                        Connection connection,
+                        Statement statement) throws SQLException {
+                Set<String> columns = tableColumns(statement, "fichier");
+                boolean hasRequiredForeignKeys =
+                                hasForeignKey(statement, "fichier", "message_id", "message")
+                                                && hasForeignKey(
+                                                                statement,
+                                                                "fichier",
+                                                                "sender_id",
+                                                                "utilisateur");
+                if (columns.contains("sender_id")
+                                && columns.contains("mime_type")
+                                && columns.contains("storage_reference")
+                                && columns.contains("type_piece_jointe")
+                                && hasRequiredForeignKeys) {
+                        return;
+                }
+
+                statement.execute("DROP TABLE IF EXISTS fichier_migration");
+                statement.execute("CREATE TABLE fichier_migration ("
+                                + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                                + "message_id INTEGER NOT NULL, "
+                                + "sender_id INTEGER, "
+                                + "nom TEXT NOT NULL, "
+                                + "chemin TEXT NOT NULL, "
+                                + "format TEXT, "
+                                + "taille REAL, "
+                                + "mime_type TEXT, "
+                                + "storage_reference TEXT, "
+                                + "type_piece_jointe TEXT NOT NULL DEFAULT 'OTHER', "
+                                + "FOREIGN KEY (message_id) "
+                                + "REFERENCES message(id) ON DELETE CASCADE, "
+                                + "FOREIGN KEY (sender_id) "
+                                + "REFERENCES utilisateur(id) ON DELETE SET NULL)");
+
+                String senderExpression = columns.contains("sender_id")
+                                ? "COALESCE(f.sender_id, m.expediteur_id)"
+                                : "m.expediteur_id";
+                String mimeExpression = columns.contains("mime_type")
+                                ? "f.mime_type"
+                                : "f.format";
+                String storageExpression = columns.contains("storage_reference")
+                                ? "f.storage_reference"
+                                : "f.chemin";
+                String typeExpression = columns.contains("type_piece_jointe")
+                                ? "f.type_piece_jointe"
+                                : "'OTHER'";
+                statement.execute("INSERT INTO fichier_migration "
+                                + "(id, message_id, sender_id, nom, chemin, format, taille, "
+                                + "mime_type, storage_reference, type_piece_jointe) "
+                                + "SELECT f.id, f.message_id, " + senderExpression
+                                + ", f.nom, f.chemin, f.format, f.taille, "
+                                + mimeExpression + ", " + storageExpression + ", "
+                                + typeExpression
+                                + " FROM fichier f "
+                                + "LEFT JOIN message m ON m.id = f.message_id");
+                statement.execute("DROP TABLE fichier");
+                statement.execute("ALTER TABLE fichier_migration RENAME TO fichier");
+        }
+
+        private static Set<String> tableColumns(
+                        Statement statement,
+                        String table) throws SQLException {
+                Set<String> columns = new HashSet<>();
+                try (ResultSet rs = statement.executeQuery(
+                                "PRAGMA table_info(" + table + ")")) {
+                        while (rs.next()) {
+                                columns.add(rs.getString("name").toLowerCase());
+                        }
+                }
+                return columns;
+        }
+
+        private static boolean isColumnNullable(
+                        Statement statement,
+                        String table,
+                        String column) throws SQLException {
+                try (ResultSet rs = statement.executeQuery(
+                                "PRAGMA table_info(" + table + ")")) {
                         while (rs.next()) {
                                 if (column.equalsIgnoreCase(rs.getString("name"))) {
-                                        return;
+                                        return rs.getInt("notnull") == 0;
                                 }
                         }
                 }
-                statement.execute("ALTER TABLE message ADD COLUMN " + column + " " + definition);
+                return false;
+        }
+
+        private static boolean hasForeignKey(
+                        Statement statement,
+                        String table,
+                        String fromColumn,
+                        String targetTable) throws SQLException {
+                try (ResultSet rs = statement.executeQuery(
+                                "PRAGMA foreign_key_list(" + table + ")")) {
+                        while (rs.next()) {
+                                if (fromColumn.equalsIgnoreCase(rs.getString("from"))
+                                                && targetTable.equalsIgnoreCase(
+                                                                rs.getString("table"))) {
+                                        return true;
+                                }
+                        }
+                }
+                return false;
+        }
+
+        private static void ensureColumn(
+                        Statement statement,
+                        String table,
+                        String column,
+                        String definition) throws SQLException {
+                if (tableColumns(statement, table).contains(column.toLowerCase())) {
+                        return;
+                }
+                statement.execute("ALTER TABLE " + table + " ADD COLUMN "
+                                + column + " " + definition);
         }
 }
