@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -324,8 +325,12 @@ class SocketChatBackendTest {
     }
 
     private static boolean clientClosed(BufferedReader input) throws IOException {
-        String finalCommand = input.readLine();
-        return finalCommand == null || "exit".equals(finalCommand);
+        try {
+            String finalCommand = input.readLine();
+            return finalCommand == null || "exit".equals(finalCommand);
+        } catch (SocketException e) {
+            return true;
+        }
     }
 
     private static void awaitSocketThreadsStop() throws InterruptedException {

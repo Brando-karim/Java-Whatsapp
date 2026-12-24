@@ -432,6 +432,11 @@ public class ClientHandler implements Runnable {
             return;
         }
 
+        if (request instanceof DataProtocol.AddContactRequest addContactRequest) {
+            handleAddContactRequest(addContactRequest);
+            return;
+        }
+
         DataProtocol.HistoryRequest historyRequest = (DataProtocol.HistoryRequest) request;
         try {
             if (utilisateurDAO.rechercherContactExcluant(
@@ -469,6 +474,47 @@ public class ClientHandler implements Runnable {
                     historyRequest.requestId(),
                     "HISTORY_UNAVAILABLE",
                     "Conversation history could not be loaded."));
+        }
+    }
+
+    private void handleAddContactRequest(DataProtocol.AddContactRequest request) {
+        try {
+            ContactInfo contact = utilisateurDAO.rechercherContactExcluant(
+                    userId, request.contactId());
+            if (contact == null) {
+                sendMessage(DataProtocol.encodeError(
+                        request.requestId(),
+                        "INVALID_CONTACT",
+                        "The selected contact does not exist."));
+                return;
+            }
+            if (utilisateurDAO.estContact(userId, request.contactId())) {
+                sendMessage(DataProtocol.encodeError(
+                        request.requestId(),
+                        "ALREADY_CONTACT",
+                        "The selected user is already a contact."));
+                return;
+            }
+            if (!utilisateurDAO.ajouterContact(userId, request.contactId())) {
+                sendMessage(DataProtocol.encodeError(
+                        request.requestId(),
+                        "ALREADY_CONTACT",
+                        "The selected user is already a contact."));
+                return;
+            }
+            sendMessage(DataProtocol.encodeAddContactOk(
+                    request.requestId(),
+                    new ContactInfo(
+                            contact.id(),
+                            contact.displayName(),
+                            clientManager.isConnected(contact.id()))));
+        } catch (SQLException e) {
+            System.err.println("Could not add contact for user ID " + userId + ": "
+                    + e.getMessage());
+            sendMessage(DataProtocol.encodeError(
+                    request.requestId(),
+                    "CONTACT_ADD_UNAVAILABLE",
+                    "The contact could not be added."));
         }
     }
 

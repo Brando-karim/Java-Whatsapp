@@ -81,6 +81,13 @@
                 <version>3.6.1</version>
             </plugin>
 
+            <!-- Server and console client launcher -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.6.3</version>
+            </plugin>
+
             <!-- JavaFX Launcher -->
             <plugin>
                 <groupId>org.openjfx</groupId>

@@ -2,6 +2,7 @@ package com.whatsapp.ui.core;
 
 import com.whatsapp.model.AuthenticatedUser;
 import com.whatsapp.model.ContactInfo;
+import com.whatsapp.network.NetworkConfig;
 import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.ContactProtocol;
@@ -78,8 +79,8 @@ public class SocketChatBackend implements ChatBackend {
 
     public SocketChatBackend() {
         this(
-                System.getProperty("whatsapp.server.host", DEFAULT_HOST),
-                Integer.getInteger("whatsapp.server.port", DEFAULT_PORT),
+                NetworkConfig.readHost(DEFAULT_HOST),
+                NetworkConfig.readPort(DEFAULT_PORT),
                 () -> {
                 });
     }

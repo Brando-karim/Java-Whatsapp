@@ -1,6 +1,8 @@
 
 package com.whatsapp.server;
 
+import com.whatsapp.network.NetworkConfig;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -9,10 +11,15 @@ import java.net.Socket;
 
 public class Client {
 
+    public static final String DEFAULT_HOST = "localhost";
+    public static final int DEFAULT_PORT = 5000;
+
     public static void main(String[] args) {
 
         try (
-                Socket socket = new Socket("localhost", 5000);
+                Socket socket = new Socket(
+                        NetworkConfig.readHost(DEFAULT_HOST),
+                        NetworkConfig.readPort(DEFAULT_PORT));
 
                 BufferedReader keyboard = new BufferedReader(
                         new InputStreamReader(System.in));
@@ -94,6 +101,11 @@ public class Client {
                             "\nConnexion au serveur terminée."
                     );
 
+                } catch (IllegalArgumentException e) {
+
+                    System.out.println(
+                            "Configuration réseau invalide : " + e.getMessage()
+                    );
                 } catch (IOException e) {
 
                     System.out.println(

@@ -23,6 +23,80 @@ Run the test suite with:
 mvn test
 ```
 
+## Local network configuration
+
+The chat server binds to `0.0.0.0` by default, which accepts connections on every local
+IPv4 interface. The JavaFX client and console client default to `localhost`, which is
+appropriate only when the client and server run on the same computer.
+
+The shared JVM properties are:
+
+- `whatsapp.server.host`: server bind address for the server, or destination address for
+  a client.
+- `whatsapp.server.port`: TCP port for both server and client. The default is `5000`.
+
+The Windows scripts use Maven's `exec` plugin and avoid a manually assembled Java
+classpath:
+
+```cmd
+scripts\start-server.cmd
+scripts\start-server.cmd 0.0.0.0 5000
+
+scripts\start-client.cmd 192.168.1.42 5000
+scripts\start-console-client.cmd 192.168.1.42 5000
+```
+
+The first server argument is the bind address and the second is the port. The client
+arguments are the server IP address and port. Without arguments, the server listens on
+`0.0.0.0:5000`, while clients use `localhost:5000`.
+
+For a manual Maven launch, use:
+
+```sh
+mvn -q exec:java -Dexec.mainClass=com.whatsapp.server.Server \
+  -Dwhatsapp.server.host=0.0.0.0 -Dwhatsapp.server.port=5000
+
+mvn -q exec:java -Dexec.mainClass=com.whatsapp.ui.UiLauncher \
+  -Dwhatsapp.server.host=192.168.1.42 -Dwhatsapp.server.port=5000
+```
+
+### Windows Firewall on the server computer
+
+Use a private-network inbound rule for TCP port 5000. An administrator can create it with:
+
+```cmd
+netsh advfirewall firewall add rule name="Java WhatsApp chat" ^
+  dir=in action=allow protocol=TCP localport=5000 profile=private
+```
+
+Remove the rule when it is no longer needed:
+
+```cmd
+netsh advfirewall firewall delete rule name="Java WhatsApp chat"
+```
+
+The server computer must be on the same LAN as the clients. Find its local IPv4 address
+with `ipconfig`, then give that address to each client. Do not expose the server directly
+to the public internet; the current protocol does not use TLS.
+
+### Two-computer verification
+
+The automated suite verifies local socket behavior, simultaneous sessions, disconnects,
+and reconnects, but it does not prove communication across two physical computers.
+For a real LAN test:
+
+1. Start the server on computer A with `scripts\start-server.cmd`.
+2. Allow TCP 5000 in Windows Firewall on computer A.
+3. Run `ipconfig` on computer A and copy its private IPv4 address.
+4. Start the JavaFX client on computer B with
+   `scripts\start-client.cmd <server-ip> 5000`.
+5. Connect with two distinct accounts and verify authentication, contacts, presence,
+   private messaging, disconnect, and reconnect.
+6. Repeat from a third computer if more than two clients are required.
+
+The server's `0.0.0.0` bind address is not a destination address. Clients must use the
+server computer's actual LAN address.
+
 ## Database persistence
 
 `CreationTables.creerTablesOuLever()` runs the additive schema migration at startup.

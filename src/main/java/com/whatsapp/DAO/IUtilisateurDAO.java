@@ -21,7 +21,7 @@ public interface IUtilisateurDAO {
     Utilisateur rechercherParTelephone(String telephone);
     List<ContactInfo> afficherContactsExcluant(int utilisateurId) throws SQLException;
     ContactInfo rechercherContactExcluant(int utilisateurId, int contactId) throws SQLException;
-    void ajouterContact(int utilisateurId, int contactId) throws SQLException;
+    boolean ajouterContact(int utilisateurId, int contactId) throws SQLException;
     void supprimerContact(int utilisateurId, int contactId) throws SQLException;
     List<ContactInfo> afficherContacts(int utilisateurId) throws SQLException;
     boolean estContact(int utilisateurId, int contactId) throws SQLException;
