@@ -1,6 +1,7 @@
 package com.whatsapp.ui.main;
 
 import com.whatsapp.ui.chat.MessageBubble;
+import com.whatsapp.ui.contact.AddContactDialog;
 import com.whatsapp.ui.core.ChatBackend;
 import com.whatsapp.ui.core.ChatMessage;
 import com.whatsapp.ui.core.ContactItem;
@@ -45,6 +46,8 @@ public class MainView {
     private final ObservableList<ContactItem> contacts = FXCollections.observableArrayList();
     private final Map<Integer, Boolean> presenceOverrides = new HashMap<>();
     private final Label contactsPlaceholder = new Label("Chargement des contacts...");
+    private final Label contactFeedbackLabel = new Label();
+    private final ListView<ContactItem> contactList = new ListView<>();
     private final Set<Integer> visibleMessageIds = new HashSet<>();
     private final Runnable onReauthenticationRequested;
     private ContactItem selected;
@@ -112,7 +115,14 @@ public class MainView {
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
-        Button newGroupButton = new Button("Nouveau groupe");
+        Button addContactButton = new Button("+ Contact");
+        addContactButton.getStyleClass().add("header-button");
+        addContactButton.setOnAction(e -> AddContactDialog.show(
+                root.getScene().getWindow(),
+                backend::addContact,
+                this::onContactAdded));
+
+        Button newGroupButton = new Button("Groupe");
         newGroupButton.getStyleClass().add("header-button");
         newGroupButton.setOnAction(e -> CreateGroupDialog.show(
                 root.getScene().getWindow(),
@@ -120,11 +130,15 @@ public class MainView {
                 (name, members) -> System.out.println(
                         "TODO create group '" + name + "' with " + members.size() + " members")));
 
-        HBox header = new HBox(10, meAvatar, me, spacer, newGroupButton);
+        HBox header = new HBox(8, meAvatar, me, spacer, addContactButton, newGroupButton);
         header.setAlignment(Pos.CENTER_LEFT);
         header.getStyleClass().add("left-header");
 
-        ListView<ContactItem> contactList = new ListView<>();
+        contactFeedbackLabel.getStyleClass().add("contact-status-online");
+        contactFeedbackLabel.setPadding(new Insets(6, 12, 2, 12));
+        contactFeedbackLabel.setVisible(false);
+        contactFeedbackLabel.setManaged(false);
+
         contactList.getStyleClass().add("contact-list");
         contactList.setItems(contacts);
         contactList.setPlaceholder(contactsPlaceholder);
@@ -173,11 +187,27 @@ public class MainView {
         });
         VBox.setVgrow(contactList, Priority.ALWAYS);
 
-        VBox left = new VBox(header, contactList);
-        left.setPrefWidth(300);
+        VBox left = new VBox(header, contactFeedbackLabel, contactList);
+        left.setPrefWidth(310);
         left.getStyleClass().add("left-pane");
         loadContacts();
         return left;
+    }
+
+    private void onContactAdded(ContactItem contact) {
+        ContactItem updated = applyPresenceOverride(contact);
+        boolean exists = contacts.stream().anyMatch(existing ->
+                (updated.userId() != null && updated.userId().equals(existing.userId()))
+                        || (updated.mockConversationKey() != null
+                                && updated.mockConversationKey().equals(existing.mockConversationKey())));
+        if (!exists) {
+            contacts.add(updated);
+        }
+        contactsPlaceholder.setText("");
+        contactFeedbackLabel.setText("Contact ajouté : " + updated.name());
+        contactFeedbackLabel.setVisible(true);
+        contactFeedbackLabel.setManaged(true);
+        contactList.getSelectionModel().select(updated);
     }
 
     private void loadContacts() {

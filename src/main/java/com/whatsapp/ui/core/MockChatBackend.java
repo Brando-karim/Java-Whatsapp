@@ -3,6 +3,7 @@ package com.whatsapp.ui.core;
 import com.whatsapp.model.AuthenticatedUser;
 import com.whatsapp.model.MessageDeliveryStatus;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,10 +18,10 @@ import java.util.function.Consumer;
 public class MockChatBackend implements ChatBackend {
 
     private final Map<String, List<ChatMessage>> history = new ConcurrentHashMap<>();
-    private final List<ContactItem> contacts = List.of(
+    private final List<ContactItem> contacts = new CopyOnWriteArrayList<>(List.of(
             ContactItem.mock("mock:0611221122", "Maryam", true),
             ContactItem.mock("mock:0600112211", "Samira", true),
-            ContactItem.mock("mock:0612345678", "Jean", false));
+            ContactItem.mock("mock:0612345678", "Jean", false)));
     private volatile Consumer<ChatMessage> listener;
     private String userName = "Moi";
     private AuthenticatedUser authenticatedUser;
@@ -52,7 +53,26 @@ public class MockChatBackend implements ChatBackend {
 
     @Override
     public List<ContactItem> getContacts() {
-        return contacts;
+        return List.copyOf(contacts);
+    }
+
+    @Override
+    public CompletionStage<ContactItem> addContact(int contactId) {
+        if (contactId <= 0) {
+            return CompletableFuture.failedFuture(
+                    new IOException("INVALID_CONTACT: Identifiant invalide."));
+        }
+        String key = "mock:user:" + contactId;
+        boolean alreadyExists = contacts.stream().anyMatch(c ->
+                (c.userId() != null && c.userId() == contactId)
+                        || key.equals(c.mockConversationKey()));
+        if (alreadyExists) {
+            return CompletableFuture.failedFuture(
+                    new IOException("ALREADY_CONTACT: Ce contact est déjà dans votre liste."));
+        }
+        ContactItem added = ContactItem.mock(key, "Contact #" + contactId, true);
+        contacts.add(added);
+        return CompletableFuture.completedFuture(added);
     }
 
     @Override

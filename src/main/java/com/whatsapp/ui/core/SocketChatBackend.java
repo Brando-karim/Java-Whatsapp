@@ -276,6 +276,24 @@ public class SocketChatBackend implements ChatBackend {
     }
 
     @Override
+    public CompletionStage<ContactItem> addContact(int contactId) {
+        if (contactId <= 0) {
+            return CompletableFuture.failedFuture(
+                    new IllegalArgumentException("Contact ID must be positive."));
+        }
+        String requestId = newRequestId();
+        AddContactPending pending = new AddContactPending();
+        long generation = registerPending(requestId, pending);
+        writeLine(DataProtocol.encodeAddContactRequest(requestId, contactId), generation)
+                .whenComplete((ignored, failure) -> {
+                    if (failure != null) {
+                        failPending(requestId, generation, asIOException(failure));
+                    }
+                });
+        return pending.future;
+    }
+
+    @Override
     public boolean isMessagingEnabled() {
         return authenticated && !closed;
     }
@@ -604,6 +622,21 @@ public class SocketChatBackend implements ChatBackend {
             }
             if (pendingRequests.remove(response.requestId(), request)) {
                 contacts.future.complete(List.copyOf(contacts.contacts));
+            }
+            return;
+        }
+        if (response instanceof DataProtocol.AddContactOk added) {
+            if (!(request instanceof AddContactPending addPending)) {
+                throw new IOException("Unexpected add contact response.");
+            }
+            ContactInfo contact = added.contact();
+            int currentUserId = authenticatedUserIdFor(generation);
+            if (contact.id() == currentUserId) {
+                throw new IOException("Invalid added contact in response.");
+            }
+            if (pendingRequests.remove(response.requestId(), request)) {
+                addPending.future.complete(ContactItem.serverUser(
+                        contact.id(), contact.displayName(), contact.online()));
             }
             return;
         }
@@ -1076,6 +1109,18 @@ public class SocketChatBackend implements ChatBackend {
         }
 
         public CompletableFuture<ChatMessage> future() {
+            return future;
+        }
+
+        public void fail(IOException failure) {
+            future.completeExceptionally(failure);
+        }
+    }
+
+    private static final class AddContactPending extends PendingRequest {
+        private final CompletableFuture<ContactItem> future = new CompletableFuture<>();
+
+        public CompletableFuture<ContactItem> future() {
             return future;
         }
 
