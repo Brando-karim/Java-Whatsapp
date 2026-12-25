@@ -34,10 +34,14 @@ public final class CreateGroupDialog {
         dialog.initModality(Modality.WINDOW_MODAL);
         dialog.setTitle("Créer un groupe");
 
+        Label title = new Label("Nouveau groupe");
+        title.getStyleClass().add("dialog-title");
+
         TextField nameField = new TextField();
         nameField.setPromptText("Nom du groupe");
 
         ListView<ContactItem> list = new ListView<>();
+        list.getStyleClass().add("contact-list");
         list.getItems().addAll(contacts);
         list.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
         list.setCellFactory(lv -> new ListCell<>() {
@@ -56,12 +60,15 @@ public final class CreateGroupDialog {
         });
 
         Label hint = new Label("Choisir au moins 2 membres (Ctrl + clic pour en sélectionner plusieurs)");
+        hint.setWrapText(true);
+        hint.getStyleClass().add("dialog-hint");
         Label errorLabel = new Label();
         errorLabel.getStyleClass().add("error-label");
 
         Button createButton = new Button("Créer");
         createButton.getStyleClass().add("primary-button");
         Button cancelButton = new Button("Annuler");
+        cancelButton.getStyleClass().add("secondary-button");
         cancelButton.setOnAction(e -> dialog.close());
 
         createButton.setOnAction(e -> {
@@ -82,10 +89,11 @@ public final class CreateGroupDialog {
         HBox buttons = new HBox(10, createButton, cancelButton);
         buttons.setAlignment(Pos.CENTER_RIGHT);
 
-        VBox box = new VBox(10, nameField, hint, list, errorLabel, buttons);
-        box.setPadding(new Insets(15));
+        VBox box = new VBox(12, title, nameField, hint, list, errorLabel, buttons);
+        box.setPadding(new Insets(18));
+        box.getStyleClass().add("dialog-root");
 
-        Scene scene = new Scene(box, 360, 440);
+        Scene scene = new Scene(box, 380, 460);
         Styles.apply(scene);
         dialog.setScene(scene);
         dialog.showAndWait();

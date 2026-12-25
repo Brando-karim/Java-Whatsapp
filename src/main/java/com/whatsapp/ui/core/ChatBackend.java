@@ -4,6 +4,7 @@ import com.whatsapp.model.AuthenticatedUser;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
@@ -54,6 +55,11 @@ public interface ChatBackend extends AutoCloseable {
     }
 
     List<ContactItem> getContacts() throws IOException;
+
+    default CompletionStage<ContactItem> addContact(int contactId) {
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("L'ajout de contact n'est pas disponible."));
+    }
 
     /** Whether this backend currently provides chat operations. */
     default boolean isMessagingEnabled() {

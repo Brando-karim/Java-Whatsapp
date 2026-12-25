@@ -20,16 +20,19 @@ public final class MessageBubble {
     public static HBox create(ChatMessage message) {
         Label text = new Label(message.text());
         text.setWrapText(true);
-        text.setMaxWidth(320);
+        text.setMaxWidth(360);
+        text.getStyleClass().add("bubble-text");
 
         Label time = new Label(message.time().format(TIME_FORMAT));
         time.getStyleClass().add("bubble-time");
+        HBox timeRow = new HBox(time);
+        timeRow.setAlignment(Pos.CENTER_RIGHT);
 
-        VBox bubble = new VBox(2, text, time);
+        VBox bubble = new VBox(4, text, timeRow);
         bubble.getStyleClass().add(message.mine() ? "bubble-mine" : "bubble-other");
 
         HBox row = new HBox(bubble);
-        row.setPadding(new Insets(2, 10, 2, 10));
+        row.setPadding(new Insets(3, 12, 3, 12));
         row.setAlignment(message.mine() ? Pos.CENTER_RIGHT : Pos.CENTER_LEFT);
         return row;
     }
