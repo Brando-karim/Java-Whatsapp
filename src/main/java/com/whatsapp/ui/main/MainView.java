@@ -22,6 +22,9 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.geometry.Pos;
+import javafx.scene.layout.Region;
+import javafx.scene.shape.Circle;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -34,8 +37,9 @@ public class MainView {
 
     private final BorderPane root = new BorderPane();
     private final ChatBackend backend;
-    private final VBox messagesBox = new VBox(4);
+    private final VBox messagesBox = new VBox(6);
     private final Label chatTitle = new Label("Sélectionnez une discussion");
+    private final Label chatSubtitle = new Label("");
     private final TextField input = new TextField();
     private final Button sendButton = new Button("Envoyer");
     private final ObservableList<ContactItem> contacts = FXCollections.observableArrayList();
@@ -75,7 +79,9 @@ public class MainView {
             input.setDisable(true);
             sendButton.setDisable(true);
             Label connectionLost = new Label("Connexion au serveur perdue.");
+            connectionLost.getStyleClass().add("error-label");
             Button reauthenticate = new Button("Retour à la connexion");
+            reauthenticate.getStyleClass().add("primary-button");
             reauthenticate.setOnAction(event -> onReauthenticationRequested.run());
             messagesBox.getChildren().setAll(connectionLost, reauthenticate);
         }));
@@ -96,33 +102,68 @@ public class MainView {
     }
 
     private VBox buildLeftPane() {
-        Label me = new Label(backend.getCurrentUserName());
+        String currentName = backend.getCurrentUserName();
+        Label meAvatar = new Label(initialOf(currentName));
+        meAvatar.getStyleClass().add("me-avatar");
+
+        Label me = new Label(currentName);
         me.getStyleClass().add("me-label");
 
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
         Button newGroupButton = new Button("Nouveau groupe");
-        newGroupButton.getStyleClass().add("primary-button");
+        newGroupButton.getStyleClass().add("header-button");
         newGroupButton.setOnAction(e -> CreateGroupDialog.show(
                 root.getScene().getWindow(),
                 List.copyOf(contacts),
                 (name, members) -> System.out.println(
                         "TODO create group '" + name + "' with " + members.size() + " members")));
 
-        HBox header = new HBox(10, me, newGroupButton);
-        header.setPadding(new Insets(10));
+        HBox header = new HBox(10, meAvatar, me, spacer, newGroupButton);
+        header.setAlignment(Pos.CENTER_LEFT);
         header.getStyleClass().add("left-header");
 
         ListView<ContactItem> contactList = new ListView<>();
+        contactList.getStyleClass().add("contact-list");
         contactList.setItems(contacts);
         contactList.setPlaceholder(contactsPlaceholder);
         contactList.setCellFactory(lv -> new ListCell<>() {
             @Override
             protected void updateItem(ContactItem contact, boolean empty) {
                 super.updateItem(contact, empty);
-                setText(empty || contact == null
-                        ? null
-                        : contact.name() + (contact.online()
-                                ? " (en ligne)"
-                                : " (hors ligne)"));
+                if (empty || contact == null) {
+                    setText(null);
+                    setGraphic(null);
+                    return;
+                }
+                Label avatar = new Label(initialOf(contact.name()));
+                avatar.getStyleClass().add("contact-avatar");
+
+                Label nameLabel = new Label(contact.name());
+                nameLabel.getStyleClass().add("contact-name");
+
+                Circle dot = new Circle(4);
+                dot.getStyleClass().add(contact.online()
+                        ? "status-dot-online"
+                        : "status-dot-offline");
+
+                Label statusLabel = new Label(contact.online() ? "En ligne" : "Hors ligne");
+                statusLabel.getStyleClass().add(contact.online()
+                        ? "contact-status-online"
+                        : "contact-status-offline");
+
+                HBox statusRow = new HBox(5, dot, statusLabel);
+                statusRow.setAlignment(Pos.CENTER_LEFT);
+
+                VBox textCol = new VBox(2, nameLabel, statusRow);
+                textCol.setAlignment(Pos.CENTER_LEFT);
+
+                HBox cellBox = new HBox(10, avatar, textCol);
+                cellBox.setAlignment(Pos.CENTER_LEFT);
+                cellBox.setPadding(new Insets(4, 4, 4, 4));
+                setText(null);
+                setGraphic(cellBox);
             }
         });
         contactList.getSelectionModel().selectedItemProperty().addListener((obs, old, contact) -> {
@@ -133,7 +174,8 @@ public class MainView {
         VBox.setVgrow(contactList, Priority.ALWAYS);
 
         VBox left = new VBox(header, contactList);
-        left.setPrefWidth(280);
+        left.setPrefWidth(300);
+        left.getStyleClass().add("left-pane");
         loadContacts();
         return left;
     }
@@ -172,9 +214,15 @@ public class MainView {
 
     private void onPresenceChanged(ContactPresence presence) {
         presenceOverrides.put(presence.userId(), presence.online());
+        if (selected != null
+                && selected.userId() != null
+                && selected.userId() == presence.userId()) {
+            selected = ContactItem.serverUser(selected.userId(), selected.name(), presence.online());
+            chatSubtitle.setText(presence.online() ? "En ligne" : "Hors ligne");
+        }
         for (int index = 0; index < contacts.size(); index++) {
             ContactItem contact = contacts.get(index);
-            if (presence.userId() == contact.userId()) {
+            if (contact.userId() != null && presence.userId() == contact.userId()) {
                 contacts.set(index, ContactItem.serverUser(
                         contact.userId(), contact.name(), presence.online()));
                 return;
@@ -183,28 +231,33 @@ public class MainView {
     }
 
     private BorderPane buildChatPane() {
-        HBox header = new HBox(chatTitle);
+        chatTitle.getStyleClass().add("chat-title");
+        chatSubtitle.getStyleClass().add("chat-subtitle");
+        VBox headerTitles = new VBox(2, chatTitle, chatSubtitle);
+        HBox header = new HBox(headerTitles);
         header.getStyleClass().add("chat-header");
 
         messagesBox.getStyleClass().add("messages-box");
-        messagesBox.setPadding(new Insets(10));
+        messagesBox.setPadding(new Insets(14, 16, 14, 16));
         ScrollPane scroll = new ScrollPane(messagesBox);
         scroll.setFitToWidth(true);
         scroll.getStyleClass().add("chat-scroll");
         // auto-scroll to the newest message
         messagesBox.heightProperty().addListener((obs, o, n) -> scroll.setVvalue(1.0));
 
-        input.setPromptText("Tapez un message");
+        input.setPromptText("Tapez un message...");
+        input.getStyleClass().add("composer-input");
         input.setDisable(true);
         input.setOnAction(e -> send());
-        sendButton.getStyleClass().add("primary-button");
+        sendButton.getStyleClass().add("send-button");
         sendButton.setDisable(true);
         sendButton.setOnAction(e -> send());
         HBox.setHgrow(input, Priority.ALWAYS);
-        HBox bar = new HBox(8, input, sendButton);
-        bar.setPadding(new Insets(10));
+        HBox bar = new HBox(10, input, sendButton);
+        bar.getStyleClass().add("composer-bar");
 
         BorderPane chat = new BorderPane();
+        chat.getStyleClass().add("chat-pane");
         chat.setTop(header);
         chat.setCenter(scroll);
         chat.setBottom(bar);
@@ -214,13 +267,15 @@ public class MainView {
     private void openConversation(ContactItem contact) {
         selected = contact;
         chatTitle.setText(contact.name());
+        chatSubtitle.setText(contact.online() ? "En ligne" : "Hors ligne");
         messagesBox.getChildren().clear();
         emptyHistoryLabel = null;
         visibleMessageIds.clear();
 
         if (!backend.isMessagingEnabled()) {
-            messagesBox.getChildren().add(new Label(
-                    "La messagerie n'est pas disponible."));
+            Label unavailable = new Label("La messagerie n'est pas disponible.");
+            unavailable.getStyleClass().add("empty-state-label");
+            messagesBox.getChildren().add(unavailable);
             input.setDisable(true);
             sendButton.setDisable(true);
             return;
@@ -234,11 +289,13 @@ public class MainView {
                         return;
                     }
                     if (failure != null) {
-                        messagesBox.getChildren().add(
-                                new Label("Impossible de charger l'historique."));
+                        Label error = new Label("Impossible de charger l'historique.");
+                        error.getStyleClass().add("error-label");
+                        messagesBox.getChildren().add(error);
                     } else if (history.isEmpty()) {
                         emptyHistoryLabel =
                                 new Label("Aucun message dans cette conversation.");
+                        emptyHistoryLabel.getStyleClass().add("empty-state-label");
                         messagesBox.getChildren().add(emptyHistoryLabel);
                     } else {
                         for (ChatMessage message : history) {
@@ -303,6 +360,13 @@ public class MainView {
         }
         messagesBox.getChildren().add(MessageBubble.create(message));
         return true;
+    }
+
+    private static String initialOf(String name) {
+        if (name == null || name.isBlank()) {
+            return "?";
+        }
+        return name.trim().substring(0, 1).toUpperCase();
     }
 
     private static boolean isForContact(ChatMessage message, ContactItem contact) {

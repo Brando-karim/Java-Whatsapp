@@ -32,7 +32,7 @@ public class UiApp extends Application {
             mainView = null;
         }
         LoginView login = new LoginView(backend, () -> showMain(stage));
-        Scene scene = new Scene(login.getRoot(), 360, 420);
+        Scene scene = new Scene(login.getRoot(), 420, 480);
         Styles.apply(scene);
         stage.setTitle("WhatsApp - Connexion");
         stage.setScene(scene);
@@ -43,7 +43,7 @@ public class UiApp extends Application {
             mainView.dispose();
         }
         mainView = new MainView(backend, () -> showLogin(stage));
-        Scene scene = new Scene(mainView.getRoot(), 900, 600);
+        Scene scene = new Scene(mainView.getRoot(), 980, 650);
         Styles.apply(scene);
 
         stage.setTitle("WhatsApp - " + backend.getCurrentUserName());

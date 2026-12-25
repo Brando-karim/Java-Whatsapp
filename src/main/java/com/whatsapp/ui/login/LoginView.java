@@ -20,6 +20,12 @@ public class LoginView {
         Label title = new Label("WhatsApp");
         title.getStyleClass().add("login-title");
 
+        Label subtitle = new Label("Connectez-vous à votre compte");
+        subtitle.getStyleClass().add("login-subtitle");
+
+        VBox header = new VBox(4, title, subtitle);
+        header.setAlignment(Pos.CENTER);
+
         TextField emailField = new TextField();
         emailField.setPromptText("Adresse e-mail");
 
@@ -32,6 +38,7 @@ public class LoginView {
 
         Label errorLabel = new Label();
         errorLabel.getStyleClass().add("error-label");
+        errorLabel.setWrapText(true);
 
         loginButton.setOnAction(e -> {
             if (loginInProgress) {
@@ -98,8 +105,17 @@ public class LoginView {
             loginThread.start();
         });
 
-        root = new VBox(12, title, emailField, passwordField, loginButton, errorLabel);
-        root.setPadding(new Insets(30));
+        Runnable triggerLogin = () -> loginButton.fire();
+        emailField.setOnAction(e -> triggerLogin.run());
+        passwordField.setOnAction(e -> triggerLogin.run());
+
+        VBox card = new VBox(14, header, emailField, passwordField, loginButton, errorLabel);
+        card.setAlignment(Pos.CENTER);
+        card.setMaxWidth(340);
+        card.getStyleClass().add("login-card");
+
+        root = new VBox(card);
+        root.setPadding(new Insets(28));
         root.setAlignment(Pos.CENTER);
         root.getStyleClass().add("login-root");
     }
