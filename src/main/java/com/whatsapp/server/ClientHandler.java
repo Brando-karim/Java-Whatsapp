@@ -1,9 +1,11 @@
 package com.whatsapp.server;
 
 import com.whatsapp.DAO.MessageDAOImpl;
+import com.whatsapp.DAO.GroupeDAOImpl;
 import com.whatsapp.DAO.UtilisateurDAOImpl;
 import com.whatsapp.model.ChatMessageInfo;
 import com.whatsapp.model.ContactInfo;
+import com.whatsapp.model.GroupInfo;
 import com.whatsapp.model.Message;
 import com.whatsapp.model.MessageDeliveryStatus;
 import com.whatsapp.model.StatutUtilisateur;
@@ -20,6 +22,8 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.UUID;
 
 public class ClientHandler implements Runnable {
@@ -31,6 +35,7 @@ public class ClientHandler implements Runnable {
     private final ClientManager clientManager;
     private final UtilisateurDAOImpl utilisateurDAO = new UtilisateurDAOImpl();
     private final MessageDAOImpl messageDAO = new MessageDAOImpl();
+    private final GroupeDAOImpl groupeDAO = new GroupeDAOImpl();
 
     private String username;
     private int userId;
@@ -437,6 +442,16 @@ public class ClientHandler implements Runnable {
             return;
         }
 
+        if (request instanceof DataProtocol.GroupsRequest groupsRequest) {
+            handleGroupsRequest(groupsRequest);
+            return;
+        }
+
+        if (request instanceof DataProtocol.GroupCreateRequest createGroupRequest) {
+            handleGroupCreateRequest(createGroupRequest);
+            return;
+        }
+
         DataProtocol.HistoryRequest historyRequest = (DataProtocol.HistoryRequest) request;
         try {
             if (utilisateurDAO.rechercherContactExcluant(
@@ -516,6 +531,64 @@ public class ClientHandler implements Runnable {
                     "CONTACT_ADD_UNAVAILABLE",
                     "The contact could not be added."));
         }
+    }
+
+    private void handleGroupsRequest(DataProtocol.GroupsRequest request) {
+        try {
+            List<GroupInfo> groups = groupeDAO.afficherPourUtilisateur(userId).stream()
+                    .map(this::withCurrentPresence)
+                    .toList();
+            sendMessage(DataProtocol.encodeGroupsResponse(request.requestId(), groups));
+        } catch (SQLException e) {
+            System.err.println("Could not load groups for user ID " + userId + ": "
+                    + e.getMessage());
+            sendMessage(DataProtocol.encodeError(
+                    request.requestId(),
+                    "GROUPS_UNAVAILABLE",
+                    "Groups could not be loaded."));
+        }
+    }
+
+    private void handleGroupCreateRequest(DataProtocol.GroupCreateRequest request) {
+        Set<Integer> memberIds = Set.copyOf(request.memberIds());
+        if (memberIds.contains(userId)) {
+            sendMessage(DataProtocol.encodeError(
+                    request.requestId(),
+                    "INVALID_GROUP_MEMBER",
+                    "You are added to each group automatically."));
+            return;
+        }
+        try {
+            for (int memberId : memberIds) {
+                if (!utilisateurDAO.estContact(userId, memberId)) {
+                    sendMessage(DataProtocol.encodeError(
+                            request.requestId(),
+                            "INVALID_GROUP_MEMBER",
+                            "Every group member must be one of your contacts."));
+                    return;
+                }
+            }
+            GroupInfo group = groupeDAO.creerGroupe(userId, request.name(), memberIds);
+            sendMessage(DataProtocol.encodeGroupCreated(
+                    request.requestId(), withCurrentPresence(group)));
+        } catch (SQLException e) {
+            System.err.println("Could not create a group for user ID " + userId + ": "
+                    + e.getMessage());
+            sendMessage(DataProtocol.encodeError(
+                    request.requestId(),
+                    "GROUP_CREATE_UNAVAILABLE",
+                    "The group could not be created."));
+        }
+    }
+
+    private GroupInfo withCurrentPresence(GroupInfo group) {
+        List<ContactInfo> members = group.members().stream()
+                .map(member -> new ContactInfo(
+                        member.id(),
+                        member.displayName(),
+                        clientManager.isConnected(member.id())))
+                .collect(Collectors.toList());
+        return new GroupInfo(group.id(), group.name(), members);
     }
 
     private void handleStructuredRead(String command) {

@@ -16,10 +16,19 @@ public class IncomingCallDialog {
     private volatile boolean dismissed;
 
     public IncomingCallDialog(String caller, CallType type) {
+        this(caller, type, null);
+    }
+
+    public IncomingCallDialog(String caller, CallType type, String groupName) {
         alert = new Alert(Alert.AlertType.CONFIRMATION);
         alert.setTitle("Appel entrant");
-        alert.setHeaderText(caller + " vous appelle");
-        alert.setContentText(type == CallType.VIDEO ? "Appel video" : "Appel audio");
+        alert.setHeaderText(groupName == null
+                ? caller + " vous appelle"
+                : caller + " vous invite à appeler le groupe « " + groupName + " »");
+        String callType = type == CallType.VIDEO ? "Appel vidéo" : "Appel audio";
+        alert.setContentText(groupName == null
+                ? callType
+                : callType + " de groupe");
         alert.getButtonTypes().setAll(acceptButton, rejectButton);
     }
 

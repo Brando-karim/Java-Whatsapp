@@ -12,6 +12,8 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 
 /**
  * Cote CLIENT : connexion au CallServer, gestion des appels et des reunions.
@@ -28,6 +30,9 @@ public class CallManager {
 
     private volatile Call currentCall;
     private volatile Call pendingIncoming;
+    private volatile String pendingGroupCallRoom;
+    private volatile CallType pendingGroupCallType;
+    private volatile boolean groupCallStarting;
     private volatile Meeting currentMeeting;
 
     private AudioHandler audio;
@@ -61,6 +66,9 @@ public class CallManager {
         stopMedia();
         currentCall = null;
         pendingIncoming = null;
+        pendingGroupCallRoom = null;
+        pendingGroupCallType = null;
+        groupCallStarting = false;
         currentMeeting = null;
         try {
             if (socket != null) {
@@ -77,7 +85,9 @@ public class CallManager {
     // ---------- Appels 1-a-1 ----------
 
     public void startCall(String target, CallType type) {
-        if (currentCall != null || pendingIncoming != null || currentMeeting != null) {
+        if (currentCall != null || pendingIncoming != null || pendingGroupCallRoom != null
+                || groupCallStarting
+                || currentMeeting != null) {
             listener.onCallFailed("ALREADY_IN_CALL");
             return;
         }
@@ -103,6 +113,44 @@ public class CallManager {
         sendSignal(CallSignal.build(CallSignal.CALL_REJECT));
     }
 
+    public void startGroupCall(int groupId, CallType type) {
+        if (groupId <= 0) {
+            listener.onCallFailed("INVALID_GROUP");
+            return;
+        }
+        if (!connected) {
+            listener.onCallFailed("NOT_CONNECTED");
+            return;
+        }
+        if (currentCall != null || pendingIncoming != null || pendingGroupCallRoom != null
+                || groupCallStarting || currentMeeting != null) {
+            listener.onCallFailed("ALREADY_IN_CALL");
+            return;
+        }
+        groupCallStarting = true;
+        sendSignal(CallSignal.build(
+                CallSignal.GROUP_CALL_START, String.valueOf(groupId), type.name()));
+    }
+
+    public void acceptGroupCall(String room) {
+        if (room == null || !room.equals(pendingGroupCallRoom)) {
+            return;
+        }
+        CallType type = pendingGroupCallType;
+        pendingGroupCallRoom = null;
+        pendingGroupCallType = null;
+        joinMeeting(room, type);
+    }
+
+    public void rejectGroupCall(String room) {
+        if (room == null || !room.equals(pendingGroupCallRoom)) {
+            return;
+        }
+        pendingGroupCallRoom = null;
+        pendingGroupCallType = null;
+        sendSignal(CallSignal.build(CallSignal.GROUP_CALL_REJECT, room));
+    }
+
     /** Termine l'appel en cours (ou annule un appel qui sonne encore). */
     public void endCall() {
         if (currentCall != null) {
@@ -116,7 +164,9 @@ public class CallManager {
 
     /** Rejoint la reunion (la cree si elle n'existe pas). */
     public void joinMeeting(String room, CallType type) {
-        if (currentCall != null || pendingIncoming != null || currentMeeting != null) {
+        if (currentCall != null || pendingIncoming != null || pendingGroupCallRoom != null
+                || groupCallStarting
+                || currentMeeting != null) {
             listener.onCallFailed("ALREADY_IN_CALL");
             return;
         }
@@ -228,12 +278,56 @@ public class CallManager {
                 stopMedia();
                 listener.onCallEnded(p[1]);
             }
+            case CallSignal.CALL_TIMED_OUT -> {
+                currentCall = null;
+                pendingIncoming = null;
+                stopMedia();
+                listener.onCallFailed("TIMEOUT");
+            }
             case CallSignal.CALL_FAILED -> {
                 currentCall = null;
+                groupCallStarting = false;
                 listener.onCallFailed(p[1]);
             }
+            case CallSignal.GROUP_CALL_INVITE -> {
+                if (p.length < 5) {
+                    listener.onError("MALFORMED_GROUP_CALL_INVITE");
+                    return;
+                }
+                try {
+                    String groupName = new String(
+                            Base64.getUrlDecoder().decode(p[4]), StandardCharsets.UTF_8);
+                    CallType type = CallType.valueOf(p[3]);
+                    if (currentCall != null || pendingIncoming != null
+                            || pendingGroupCallRoom != null || currentMeeting != null) {
+                        sendSignal(CallSignal.build(CallSignal.GROUP_CALL_REJECT, p[1]));
+                        return;
+                    }
+                    pendingGroupCallRoom = p[1];
+                    pendingGroupCallType = type;
+                    listener.onIncomingGroupCall(p[1], p[2], groupName, type);
+                } catch (IllegalArgumentException e) {
+                    listener.onError("MALFORMED_GROUP_CALL_INVITE");
+                }
+            }
+            case CallSignal.GROUP_CALL_DECLINED -> {
+                if (p.length > 2) {
+                    listener.onGroupCallDeclined(p[1], p[2]);
+                }
+            }
+            case CallSignal.GROUP_CALL_ENDED -> {
+                if (pendingGroupCallRoom != null && pendingGroupCallRoom.equals(p[1])) {
+                    pendingGroupCallRoom = null;
+                    pendingGroupCallType = null;
+                }
+                listener.onGroupCallEnded(p.length > 1 ? p[1] : "");
+            }
             case CallSignal.MEETING_JOINED -> {
-                Meeting m = new Meeting(p[1], CallType.valueOf(p[2]));
+                groupCallStarting = false;
+                String displayName = p.length > 4 && !p[4].isEmpty()
+                        ? decodeGroupName(p[4])
+                        : p[1];
+                Meeting m = new Meeting(p[1], CallType.valueOf(p[2]), displayName);
                 if (p.length > 3 && !p[3].isEmpty()) {
                     for (String name : p[3].split(",")) {
                         m.addParticipant(name);
@@ -263,6 +357,15 @@ public class CallManager {
             }
             case CallSignal.ERROR -> listener.onError(p.length > 1 ? p[1] : "ERROR");
             default -> { }
+        }
+    }
+
+    private static String decodeGroupName(String encodedName) {
+        try {
+            return new String(
+                    Base64.getUrlDecoder().decode(encodedName), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Malformed group name.", e);
         }
     }
 

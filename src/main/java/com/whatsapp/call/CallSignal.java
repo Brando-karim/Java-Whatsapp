@@ -14,6 +14,8 @@ public final class CallSignal {
     public static final String CALL_ACCEPT = "CALL_ACCEPT";
     public static final String CALL_REJECT = "CALL_REJECT";
     public static final String CALL_END = "CALL_END";
+    public static final String GROUP_CALL_START = "GROUP_CALL_START";
+    public static final String GROUP_CALL_REJECT = "GROUP_CALL_REJECT";
     public static final String MEETING_JOIN = "MEETING_JOIN";
     public static final String MEETING_LEAVE = "MEETING_LEAVE";
 
@@ -23,7 +25,11 @@ public final class CallSignal {
     public static final String CALL_ACCEPTED = "CALL_ACCEPTED";
     public static final String CALL_REJECTED = "CALL_REJECTED";
     public static final String CALL_ENDED = "CALL_ENDED";
+    public static final String CALL_TIMED_OUT = "CALL_TIMED_OUT";
     public static final String CALL_FAILED = "CALL_FAILED";
+    public static final String GROUP_CALL_INVITE = "GROUP_CALL_INVITE";
+    public static final String GROUP_CALL_DECLINED = "GROUP_CALL_DECLINED";
+    public static final String GROUP_CALL_ENDED = "GROUP_CALL_ENDED";
     public static final String MEETING_JOINED = "MEETING_JOINED";
     public static final String PARTICIPANT_JOINED = "PARTICIPANT_JOINED";
     public static final String PARTICIPANT_LEFT = "PARTICIPANT_LEFT";

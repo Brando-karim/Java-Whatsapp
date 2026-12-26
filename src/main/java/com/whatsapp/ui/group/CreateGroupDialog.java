@@ -59,7 +59,8 @@ public final class CreateGroupDialog {
             }
         });
 
-        Label hint = new Label("Choisir au moins 2 membres (Ctrl + clic pour en sélectionner plusieurs)");
+        Label hint = new Label(
+                "Choisir au moins un membre (Ctrl + clic pour en sélectionner plusieurs)");
         hint.setWrapText(true);
         hint.getStyleClass().add("dialog-hint");
         Label errorLabel = new Label();
@@ -78,8 +79,8 @@ public final class CreateGroupDialog {
                 errorLabel.setText("Donnez un nom au groupe.");
                 return;
             }
-            if (chosen.size() < 2) {
-                errorLabel.setText("Sélectionnez au moins 2 membres.");
+            if (chosen.isEmpty()) {
+                errorLabel.setText("Sélectionnez au moins un membre.");
                 return;
             }
             onCreate.accept(name, chosen);

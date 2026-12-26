@@ -12,13 +12,19 @@ import java.util.Map;
 public class Meeting {
     private final String id;
     private final CallType type;
+    private final String displayName;
     private final LocalDateTime dateDebut = LocalDateTime.now();
     private volatile LocalDateTime dateFin;
     private final Map<String, MeetingParticipant> participants = new LinkedHashMap<>();
 
     public Meeting(String id, CallType type) {
+        this(id, type, id);
+    }
+
+    public Meeting(String id, CallType type, String displayName) {
         this.id = id;
         this.type = type;
+        this.displayName = displayName == null || displayName.isBlank() ? id : displayName;
     }
 
     public synchronized void addParticipant(String username) {
@@ -42,6 +48,7 @@ public class Meeting {
 
     public String getId() { return id; }
     public CallType getType() { return type; }
+    public String getDisplayName() { return displayName; }
     public LocalDateTime getDateDebut() { return dateDebut; }
     public LocalDateTime getDateFin() { return dateFin; }
 }

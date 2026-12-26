@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.whatsapp.model.ChatMessageInfo;
 import com.whatsapp.model.ContactInfo;
+import com.whatsapp.model.GroupInfo;
 import com.whatsapp.model.MessageDeliveryStatus;
 
 import java.io.IOException;
@@ -14,6 +15,10 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.Base64;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /** JSON request and response frames for authenticated contacts and history operations. */
 public final class DataProtocol {
@@ -48,6 +53,22 @@ public final class DataProtocol {
         return write(frame);
     }
 
+    public static String encodeGroupsRequest(String requestId) {
+        return write(baseRequest("GROUPS_REQUEST", requestId));
+    }
+
+    public static String encodeGroupCreateRequest(
+            String requestId,
+            String name,
+            List<Integer> memberIds) {
+        validateGroupName(name);
+        validateGroupMemberIds(memberIds);
+        ObjectNode frame = baseRequest("GROUP_CREATE_REQUEST", requestId);
+        frame.put("nameBase64", encodeText(name.trim()));
+        frame.set("memberIds", JSON.valueToTree(memberIds));
+        return write(frame);
+    }
+
     public static Request decodeRequest(String line) throws IOException {
         JsonNode frame = parseObject(line);
         String type = requiredText(frame, "type");
@@ -63,6 +84,14 @@ public final class DataProtocol {
                     throw new IOException("History limit is outside the supported range.");
                 }
                 yield new HistoryRequest(requestId, contactId, limit);
+            }
+            case "GROUPS_REQUEST" -> new GroupsRequest(requestId);
+            case "GROUP_CREATE_REQUEST" -> {
+                String name = decodeText(requiredText(frame, "nameBase64"));
+                if (name.isBlank() || name.trim().length() > 100) {
+                    throw new IOException("Invalid group name.");
+                }
+                yield new GroupCreateRequest(requestId, name.trim(), decodeMemberIds(frame));
             }
             default -> throw new IOException("Unknown data request type.");
         };
@@ -135,6 +164,20 @@ public final class DataProtocol {
         return write(frame);
     }
 
+    public static String encodeGroupsResponse(String requestId, List<GroupInfo> groups) {
+        ObjectNode frame = baseResponse("GROUPS_RESPONSE", requestId);
+        frame.set("groups", JSON.valueToTree(groups.stream()
+                .map(DataProtocol::encodeGroupNode)
+                .toList()));
+        return write(frame);
+    }
+
+    public static String encodeGroupCreated(String requestId, GroupInfo group) {
+        ObjectNode frame = baseResponse("GROUP_CREATE_OK", requestId);
+        frame.set("group", encodeGroupNode(group));
+        return write(frame);
+    }
+
     public static Response decodeResponse(String line) throws IOException {
         JsonNode frame = parseObject(line);
         String type = requiredText(frame, "type");
@@ -170,6 +213,10 @@ public final class DataProtocol {
                     decodeHistoryMessage(frame));
             case "HISTORY_END" -> new HistoryEnd(
                     requestId, requiredPositiveInt(frame, "contactId"));
+            case "GROUPS_RESPONSE" -> new GroupsResponse(
+                    requestId, decodeGroups(frame));
+            case "GROUP_CREATE_OK" -> new GroupCreated(
+                    requestId, decodeGroup(frame.get("group")));
             case "DATA_ERROR" -> {
                 String code = requiredText(frame, "code");
                 String message = requiredText(frame, "message");
@@ -195,6 +242,7 @@ public final class DataProtocol {
         } catch (RuntimeException e) {
             throw new IOException("Malformed message timestamp.", e);
         }
+
         JsonNode read = frame.get("read");
         String delivery = requiredText(frame, "deliveryStatus");
         if (senderName.isBlank() || read == null || !read.isBoolean()) {
@@ -215,6 +263,94 @@ public final class DataProtocol {
                 sentAt,
                 read.booleanValue(),
                 status);
+    }
+
+    private static ObjectNode encodeGroupNode(GroupInfo group) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("id", group.id());
+        node.put("nameBase64", encodeText(group.name()));
+        var members = node.putArray("members");
+        for (ContactInfo member : group.members()) {
+            ObjectNode memberNode = members.addObject();
+            memberNode.put("id", member.id());
+            memberNode.put("displayNameBase64", encodeText(member.displayName()));
+            memberNode.put("online", member.online());
+        }
+        return node;
+    }
+
+    private static List<GroupInfo> decodeGroups(JsonNode frame) throws IOException {
+        JsonNode groupsNode = frame.get("groups");
+        if (groupsNode == null || !groupsNode.isArray()) {
+            throw new IOException("Malformed groups response.");
+        }
+        List<GroupInfo> groups = new ArrayList<>();
+        Set<Integer> groupIds = new HashSet<>();
+        for (JsonNode groupNode : groupsNode) {
+            GroupInfo group = decodeGroup(groupNode);
+            if (!groupIds.add(group.id())) {
+                throw new IOException("Duplicate group ID.");
+            }
+            groups.add(group);
+        }
+        return List.copyOf(groups);
+    }
+
+    private static GroupInfo decodeGroup(JsonNode node) throws IOException {
+        if (node == null || !node.isObject()) {
+            throw new IOException("Malformed group record.");
+        }
+        int groupId = requiredPositiveInt(node, "id");
+        String name = decodeText(requiredText(node, "nameBase64"));
+        JsonNode membersNode = node.get("members");
+        if (name.isBlank() || membersNode == null || !membersNode.isArray()
+                || membersNode.isEmpty() || membersNode.size() > 257) {
+            throw new IOException("Malformed group record.");
+        }
+        List<ContactInfo> members = new ArrayList<>();
+        Set<Integer> memberIds = new HashSet<>();
+        for (JsonNode member : membersNode) {
+            int id = requiredPositiveInt(member, "id");
+            String displayName = decodeText(requiredText(member, "displayNameBase64"));
+            JsonNode online = member.get("online");
+            if (displayName.isBlank() || online == null || !online.isBoolean()
+                    || !memberIds.add(id)) {
+                throw new IOException("Malformed or duplicate group member.");
+            }
+            members.add(new ContactInfo(id, displayName, online.booleanValue()));
+        }
+        return new GroupInfo(groupId, name, members);
+    }
+
+    private static List<Integer> decodeMemberIds(JsonNode frame) throws IOException {
+        JsonNode ids = frame.get("memberIds");
+        if (ids == null || !ids.isArray() || ids.isEmpty() || ids.size() > 256) {
+            throw new IOException("Invalid group member list.");
+        }
+        List<Integer> result = new ArrayList<>();
+        Set<Integer> unique = new HashSet<>();
+        for (JsonNode id : ids) {
+            if (!id.isIntegralNumber() || id.longValue() <= 0
+                    || id.longValue() > Integer.MAX_VALUE || !unique.add(id.intValue())) {
+                throw new IOException("Invalid or duplicate group member ID.");
+            }
+            result.add(id.intValue());
+        }
+        return List.copyOf(result);
+    }
+
+    private static void validateGroupName(String name) {
+        if (name == null || name.isBlank() || name.trim().length() > 100) {
+            throw new IllegalArgumentException("Group name must contain 1 to 100 characters.");
+        }
+    }
+
+    private static void validateGroupMemberIds(List<Integer> memberIds) {
+        if (memberIds == null || memberIds.isEmpty() || memberIds.size() > 256
+                || memberIds.stream().anyMatch(id -> id == null || id <= 0)
+                || new HashSet<>(memberIds).size() != memberIds.size()) {
+            throw new IllegalArgumentException("Invalid group member list.");
+        }
     }
 
     public static boolean isJsonFrame(String line) {
@@ -316,7 +452,8 @@ public final class DataProtocol {
         }
     }
 
-    public sealed interface Request permits ContactsRequest, AddContactRequest, HistoryRequest {
+    public sealed interface Request permits ContactsRequest, AddContactRequest, HistoryRequest,
+            GroupsRequest, GroupCreateRequest {
         String requestId();
     }
 
@@ -329,8 +466,21 @@ public final class DataProtocol {
     public record HistoryRequest(String requestId, int contactId, int limit) implements Request {
     }
 
+    public record GroupsRequest(String requestId) implements Request {
+    }
+
+    public record GroupCreateRequest(
+            String requestId,
+            String name,
+            List<Integer> memberIds) implements Request {
+        public GroupCreateRequest {
+            memberIds = List.copyOf(memberIds);
+        }
+    }
+
     public sealed interface Response permits ContactsBegin, ContactItemResponse, ContactsEnd,
-            AddContactOk, HistoryBegin, HistoryItemResponse, HistoryEnd, ErrorResponse {
+            AddContactOk, HistoryBegin, HistoryItemResponse, HistoryEnd,
+            GroupsResponse, GroupCreated, ErrorResponse {
         String requestId();
     }
 
@@ -356,6 +506,15 @@ public final class DataProtocol {
     }
 
     public record HistoryEnd(String requestId, int contactId) implements Response {
+    }
+
+    public record GroupsResponse(String requestId, List<GroupInfo> groups) implements Response {
+        public GroupsResponse {
+            groups = List.copyOf(groups);
+        }
+    }
+
+    public record GroupCreated(String requestId, GroupInfo group) implements Response {
     }
 
     public record HistoryMessage(

@@ -2,6 +2,7 @@ package com.whatsapp.ui.core;
 
 import com.whatsapp.model.AuthenticatedUser;
 import com.whatsapp.model.ContactInfo;
+import com.whatsapp.model.GroupInfo;
 import com.whatsapp.network.NetworkConfig;
 import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
@@ -290,6 +291,39 @@ public class SocketChatBackend implements ChatBackend {
                         failPending(requestId, generation, asIOException(failure));
                     }
                 });
+        return pending.future;
+    }
+
+    @Override
+    public CompletionStage<List<GroupInfo>> getGroups() {
+        String requestId = newRequestId();
+        GroupsPending pending = new GroupsPending();
+        long generation = registerPending(requestId, pending);
+        writeLine(DataProtocol.encodeGroupsRequest(requestId), generation)
+                .whenComplete((ignored, failure) -> {
+                    if (failure != null) {
+                        failPending(requestId, generation, asIOException(failure));
+                    }
+                });
+        return pending.future;
+    }
+
+    @Override
+    public CompletionStage<GroupInfo> createGroup(String name, List<Integer> memberIds) {
+        String requestId = newRequestId();
+        String command;
+        try {
+            command = DataProtocol.encodeGroupCreateRequest(requestId, name, memberIds);
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        GroupCreatePending pending = new GroupCreatePending(name, memberIds);
+        long generation = registerPending(requestId, pending);
+        writeLine(command, generation).whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                failPending(requestId, generation, asIOException(failure));
+            }
+        });
         return pending.future;
     }
 
@@ -637,6 +671,41 @@ public class SocketChatBackend implements ChatBackend {
             if (pendingRequests.remove(response.requestId(), request)) {
                 addPending.future.complete(ContactItem.serverUser(
                         contact.id(), contact.displayName(), contact.online()));
+            }
+            return;
+        }
+        if (response instanceof DataProtocol.GroupsResponse groupsResponse) {
+            if (!(request instanceof GroupsPending groupsPending)) {
+                throw new IOException("Unexpected groups response.");
+            }
+            int currentUserId = authenticatedUserIdFor(generation);
+            for (GroupInfo group : groupsResponse.groups()) {
+                if (group.members().stream().noneMatch(member -> member.id() == currentUserId)) {
+                    throw new IOException("Group response does not include the current user.");
+                }
+            }
+            if (pendingRequests.remove(response.requestId(), request)) {
+                groupsPending.future.complete(groupsResponse.groups());
+            }
+            return;
+        }
+        if (response instanceof DataProtocol.GroupCreated groupCreated) {
+            if (!(request instanceof GroupCreatePending groupPending)) {
+                throw new IOException("Unexpected group creation response.");
+            }
+            GroupInfo group = groupCreated.group();
+            int currentUserId = authenticatedUserIdFor(generation);
+            Set<Integer> receivedMemberIds = group.members().stream()
+                    .map(ContactInfo::id)
+                    .collect(java.util.stream.Collectors.toSet());
+            Set<Integer> expectedMemberIds = new HashSet<>(groupPending.memberIds);
+            expectedMemberIds.add(currentUserId);
+            if (!group.name().equals(groupPending.name.trim())
+                    || !receivedMemberIds.equals(expectedMemberIds)) {
+                throw new IOException("Group creation response does not match the request.");
+            }
+            if (pendingRequests.remove(response.requestId(), request)) {
+                groupPending.future.complete(group);
             }
             return;
         }
@@ -1121,6 +1190,37 @@ public class SocketChatBackend implements ChatBackend {
         private final CompletableFuture<ContactItem> future = new CompletableFuture<>();
 
         public CompletableFuture<ContactItem> future() {
+            return future;
+        }
+
+        public void fail(IOException failure) {
+            future.completeExceptionally(failure);
+        }
+    }
+
+    private static final class GroupsPending extends PendingRequest {
+        private final CompletableFuture<List<GroupInfo>> future = new CompletableFuture<>();
+
+        public CompletableFuture<List<GroupInfo>> future() {
+            return future;
+        }
+
+        public void fail(IOException failure) {
+            future.completeExceptionally(failure);
+        }
+    }
+
+    private static final class GroupCreatePending extends PendingRequest {
+        private final String name;
+        private final List<Integer> memberIds;
+        private final CompletableFuture<GroupInfo> future = new CompletableFuture<>();
+
+        private GroupCreatePending(String name, List<Integer> memberIds) {
+            this.name = name;
+            this.memberIds = List.copyOf(memberIds);
+        }
+
+        public CompletableFuture<GroupInfo> future() {
             return future;
         }
 

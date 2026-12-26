@@ -1,12 +1,18 @@
 package com.whatsapp.ui.main;
 
+import com.whatsapp.call.CallServer;
+import com.whatsapp.call.CallType;
+import com.whatsapp.network.NetworkConfig;
 import com.whatsapp.ui.chat.MessageBubble;
+import com.whatsapp.ui.call.CallController;
 import com.whatsapp.ui.contact.AddContactDialog;
 import com.whatsapp.ui.core.ChatBackend;
 import com.whatsapp.ui.core.ChatMessage;
 import com.whatsapp.ui.core.ContactItem;
 import com.whatsapp.ui.core.ContactPresence;
 import com.whatsapp.ui.group.CreateGroupDialog;
+import com.whatsapp.model.ContactInfo;
+import com.whatsapp.model.GroupInfo;
 import javafx.application.Platform;
 import javafx.concurrent.Task;
 import javafx.geometry.Insets;
@@ -16,7 +22,10 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -27,6 +36,7 @@ import javafx.geometry.Pos;
 import javafx.scene.layout.Region;
 import javafx.scene.shape.Circle;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -41,6 +51,9 @@ public class MainView {
     private final VBox messagesBox = new VBox(6);
     private final Label chatTitle = new Label("Sélectionnez une discussion");
     private final Label chatSubtitle = new Label("");
+    private final Label callStatusLabel = new Label("Appels : connexion…");
+    private final Button audioCallButton = new Button("Appel audio");
+    private final Button videoCallButton = new Button("Appel vidéo");
     private final TextField input = new TextField();
     private final Button sendButton = new Button("Envoyer");
     private final ObservableList<ContactItem> contacts = FXCollections.observableArrayList();
@@ -48,11 +61,18 @@ public class MainView {
     private final Label contactsPlaceholder = new Label("Chargement des contacts...");
     private final Label contactFeedbackLabel = new Label();
     private final ListView<ContactItem> contactList = new ListView<>();
+    private final ListView<GroupInfo> groupList = new ListView<>();
+    private final ObservableList<GroupInfo> groups = FXCollections.observableArrayList();
+    private final TabPane conversationLists = new TabPane();
+    private final Tab groupsTab = new Tab("Groupes");
     private final Set<Integer> visibleMessageIds = new HashSet<>();
     private final Runnable onReauthenticationRequested;
+    private final CallController callController;
     private ContactItem selected;
+    private GroupInfo selectedGroup;
     private Label emptyHistoryLabel;
     private boolean disposed;
+    private boolean callServerConnected;
 
     public MainView(ChatBackend backend) {
         this(backend, () -> {
@@ -62,8 +82,13 @@ public class MainView {
     public MainView(ChatBackend backend, Runnable onReauthenticationRequested) {
         this.backend = backend;
         this.onReauthenticationRequested = onReauthenticationRequested;
+        callController = new CallController(
+                backend.getCurrentUserName(),
+                this::showCallStatus,
+                connected -> Platform.runLater(() -> setCallServerConnected(connected)));
         root.setLeft(buildLeftPane());
         root.setCenter(buildChatPane());
+        connectToCallServer();
         // The callback may come from a network thread -> always go through Platform.runLater
         backend.setOnMessageReceived(m -> Platform.runLater(() -> {
             if (!disposed) {
@@ -88,6 +113,7 @@ public class MainView {
             reauthenticate.setOnAction(event -> onReauthenticationRequested.run());
             messagesBox.getChildren().setAll(connectionLost, reauthenticate);
         }));
+        loadGroups();
     }
 
     public Parent getRoot() {
@@ -99,6 +125,7 @@ public class MainView {
             return;
         }
         disposed = true;
+        callController.disconnect();
         backend.setOnMessageReceived(null);
         backend.setOnPresenceChanged(null);
         backend.setOnConnectionLost(null);
@@ -126,9 +153,8 @@ public class MainView {
         newGroupButton.getStyleClass().add("header-button");
         newGroupButton.setOnAction(e -> CreateGroupDialog.show(
                 root.getScene().getWindow(),
-                List.copyOf(contacts),
-                (name, members) -> System.out.println(
-                        "TODO create group '" + name + "' with " + members.size() + " members")));
+                contacts.stream().filter(contact -> contact.userId() != null).toList(),
+                this::createGroup));
 
         HBox header = new HBox(8, meAvatar, me, spacer, addContactButton, newGroupButton);
         header.setAlignment(Pos.CENTER_LEFT);
@@ -182,12 +208,47 @@ public class MainView {
         });
         contactList.getSelectionModel().selectedItemProperty().addListener((obs, old, contact) -> {
             if (contact != null) {
+                groupList.getSelectionModel().clearSelection();
+                selectedGroup = null;
                 openConversation(contact);
             }
         });
+        groupList.setItems(groups);
+        groupList.getStyleClass().add("contact-list");
+        groupList.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(GroupInfo group, boolean empty) {
+                super.updateItem(group, empty);
+                setText(empty || group == null
+                        ? null
+                        : group.name() + " · " + group.members().size() + " membres");
+            }
+        });
+        groupList.getSelectionModel().selectedItemProperty().addListener((obs, old, group) -> {
+            if (group != null) {
+                contactList.getSelectionModel().clearSelection();
+                openGroupConversation(group);
+            }
+        });
+        Tab contactsTab = new Tab("Contacts", contactList);
+        contactsTab.setClosable(false);
+        groupsTab.setContent(groupList);
+        groupsTab.setClosable(false);
+        conversationLists.getTabs().setAll(contactsTab, groupsTab);
+        conversationLists.getSelectionModel().selectedItemProperty().addListener(
+                (obs, old, tab) -> {
+                    if (tab == contactsTab && selectedGroup != null) {
+                        selectedGroup = null;
+                        updateCallButtons();
+                    } else if (tab == groupsTab && selected != null) {
+                        selected = null;
+                        updateCallButtons();
+                    }
+                });
         VBox.setVgrow(contactList, Priority.ALWAYS);
 
-        VBox left = new VBox(header, contactFeedbackLabel, contactList);
+        VBox.setVgrow(conversationLists, Priority.ALWAYS);
+        VBox left = new VBox(header, contactFeedbackLabel, conversationLists);
         left.setPrefWidth(310);
         left.getStyleClass().add("left-pane");
         loadContacts();
@@ -249,22 +310,56 @@ public class MainView {
                 && selected.userId() == presence.userId()) {
             selected = ContactItem.serverUser(selected.userId(), selected.name(), presence.online());
             chatSubtitle.setText(presence.online() ? "En ligne" : "Hors ligne");
+            updateCallButtons();
         }
         for (int index = 0; index < contacts.size(); index++) {
             ContactItem contact = contacts.get(index);
             if (contact.userId() != null && presence.userId() == contact.userId()) {
                 contacts.set(index, ContactItem.serverUser(
                         contact.userId(), contact.name(), presence.online()));
-                return;
+                break;
             }
         }
+        for (int index = 0; index < groups.size(); index++) {
+            GroupInfo group = groups.get(index);
+            boolean containsMember = group.members().stream()
+                    .anyMatch(member -> member.id() == presence.userId());
+            if (!containsMember) {
+                continue;
+            }
+            List<ContactInfo> updatedMembers = group.members().stream()
+                    .map(member -> member.id() == presence.userId()
+                            ? new ContactInfo(
+                                    member.id(), member.displayName(), presence.online())
+                            : member)
+                    .toList();
+            GroupInfo updated = new GroupInfo(group.id(), group.name(), updatedMembers);
+            groups.set(index, updated);
+            if (selectedGroup != null && selectedGroup.id() == updated.id()) {
+                openGroupConversation(updated);
+            }
+        }
+        updateCallButtons();
     }
 
     private BorderPane buildChatPane() {
         chatTitle.getStyleClass().add("chat-title");
         chatSubtitle.getStyleClass().add("chat-subtitle");
         VBox headerTitles = new VBox(2, chatTitle, chatSubtitle);
-        HBox header = new HBox(headerTitles);
+        callStatusLabel.getStyleClass().add("chat-subtitle");
+        audioCallButton.getStyleClass().add("header-button");
+        videoCallButton.getStyleClass().add("header-button");
+        audioCallButton.setDisable(true);
+        videoCallButton.setDisable(true);
+        audioCallButton.setTooltip(new Tooltip("Démarrer un appel audio avec ce contact"));
+        videoCallButton.setTooltip(new Tooltip("Démarrer un appel vidéo avec ce contact"));
+        audioCallButton.setOnAction(event -> startCall(CallType.AUDIO));
+        videoCallButton.setOnAction(event -> startCall(CallType.VIDEO));
+        Region headerSpacer = new Region();
+        HBox.setHgrow(headerSpacer, Priority.ALWAYS);
+        HBox header = new HBox(
+                10, headerTitles, headerSpacer, callStatusLabel, audioCallButton, videoCallButton);
+        header.setAlignment(Pos.CENTER_LEFT);
         header.getStyleClass().add("chat-header");
 
         messagesBox.getStyleClass().add("messages-box");
@@ -296,6 +391,7 @@ public class MainView {
 
     private void openConversation(ContactItem contact) {
         selected = contact;
+        updateCallButtons();
         chatTitle.setText(contact.name());
         chatSubtitle.setText(contact.online() ? "En ligne" : "Hors ligne");
         messagesBox.getChildren().clear();
@@ -336,6 +432,127 @@ public class MainView {
                     sendButton.setDisable(false);
                     input.requestFocus();
                 }));
+    }
+
+    private void connectToCallServer() {
+        Thread connector = new Thread(() -> {
+            try {
+                callController.connect(
+                        NetworkConfig.readHost("localhost"),
+                        CallServer.DEFAULT_PORT);
+            } catch (IOException | IllegalArgumentException e) {
+                showCallStatus("Appels indisponibles : " + e.getMessage());
+            }
+        }, "call-server-connect");
+        connector.setDaemon(true);
+        connector.start();
+    }
+
+    private void startCall(CallType type) {
+        ContactItem contact = selected;
+        GroupInfo group = selectedGroup;
+        if (group != null && callServerConnected && hasOnlineGroupMembers(group)) {
+            callController.startGroupCall(group.id(), group.name(), type);
+            return;
+        }
+        if (contact == null || contact.userId() == null || !contact.online()
+                || !callServerConnected) {
+            return;
+        }
+        callController.startCall(contact.name(), type);
+    }
+
+    private void openGroupConversation(GroupInfo group) {
+        selectedGroup = group;
+        selected = null;
+        updateCallButtons();
+        chatTitle.setText(group.name());
+        long onlineMembers = group.members().stream()
+                .filter(member -> member.online())
+                .count();
+        chatSubtitle.setText(group.members().size() + " membres · " + onlineMembers + " en ligne");
+        messagesBox.getChildren().clear();
+        emptyHistoryLabel = null;
+        visibleMessageIds.clear();
+        Label groupMessagesUnavailable =
+                new Label("La messagerie de groupe n'est pas encore disponible.");
+        groupMessagesUnavailable.getStyleClass().add("empty-state-label");
+        Label membersHeading = new Label("Membres du groupe");
+        membersHeading.getStyleClass().add("chat-title");
+        messagesBox.getChildren().addAll(membersHeading, groupMessagesUnavailable);
+        for (var member : group.members()) {
+            Label memberLabel = new Label(member.displayName()
+                    + (member.online() ? " · En ligne" : " · Hors ligne"));
+            memberLabel.getStyleClass().add("empty-state-label");
+            messagesBox.getChildren().add(memberLabel);
+        }
+        input.setDisable(true);
+        sendButton.setDisable(true);
+    }
+
+    private void createGroup(String name, List<ContactItem> members) {
+        List<Integer> memberIds = members.stream()
+                .map(ContactItem::userId)
+                .filter(java.util.Objects::nonNull)
+                .toList();
+        backend.createGroup(name, memberIds).whenComplete((group, failure) ->
+                Platform.runLater(() -> {
+                    if (disposed) {
+                        return;
+                    }
+                    if (failure != null) {
+                        showCallStatus("Impossible de créer le groupe : "
+                                + failure.getMessage());
+                        return;
+                    }
+                    groups.add(group);
+                    conversationLists.getSelectionModel().select(groupsTab);
+                    groupList.getSelectionModel().select(group);
+                }));
+    }
+
+    private void loadGroups() {
+        backend.getGroups().whenComplete((loadedGroups, failure) ->
+                Platform.runLater(() -> {
+                    if (disposed) {
+                        return;
+                    }
+                    if (failure != null) {
+                        showCallStatus("Impossible de charger les groupes : "
+                                + failure.getMessage());
+                        return;
+                    }
+                    groups.setAll(loadedGroups);
+                }));
+    }
+
+    private boolean hasOnlineGroupMembers(GroupInfo group) {
+        int currentUserId = backend.getAuthenticatedUser() == null
+                ? -1
+                : backend.getAuthenticatedUser().id();
+        return group.members().stream().anyMatch(member ->
+                member.id() != currentUserId && member.online());
+    }
+
+    private void setCallServerConnected(boolean connected) {
+        callServerConnected = connected;
+        updateCallButtons();
+    }
+
+    private void updateCallButtons() {
+        boolean canCall = callServerConnected
+                && ((selected != null && selected.userId() != null && selected.online())
+                    || (selectedGroup != null && hasOnlineGroupMembers(selectedGroup)));
+        audioCallButton.setDisable(!canCall);
+        videoCallButton.setDisable(!canCall);
+    }
+
+    private void showCallStatus(String status) {
+        Platform.runLater(() -> {
+            if (!disposed) {
+                callStatusLabel.setText(status);
+            }
+        });
     }
 
     private void send() {

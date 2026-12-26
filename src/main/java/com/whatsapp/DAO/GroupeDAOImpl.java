@@ -2,6 +2,8 @@
 package com.whatsapp.DAO;
 
 import com.whatsapp.model.Groupe;
+import com.whatsapp.model.ContactInfo;
+import com.whatsapp.model.GroupInfo;
 import com.whatsapp.model.Participant;
 
 import java.sql.Connection;
@@ -10,7 +12,9 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 public class GroupeDAOImpl implements IGroupeDAO {
 
@@ -184,5 +188,177 @@ public class GroupeDAOImpl implements IGroupeDAO {
     @Override
     public void supprimer(int id) {
         new ConversationDAOImpl().supprimer(id);
+    }
+
+    @Override
+    public GroupInfo creerGroupe(int creatorId, String name, Set<Integer> memberIds)
+            throws java.sql.SQLException {
+        if (creatorId <= 0 || name == null || name.isBlank() || name.trim().length() > 100
+                || memberIds == null || memberIds.isEmpty() || memberIds.size() > 256
+                || memberIds.contains(creatorId)
+                || memberIds.stream().anyMatch(id -> id == null || id <= 0)) {
+            throw new java.sql.SQLException("Invalid group creation request.");
+        }
+
+        try (Connection con = DatabaseConnection.seConnecter()) {
+            if (con == null) {
+                throw new java.sql.SQLException("Unable to connect to the group database.");
+            }
+            con.setAutoCommit(false);
+            try {
+                validateUsersExist(con, creatorId, memberIds);
+
+                LocalDateTime createdAt = LocalDateTime.now();
+                int groupId;
+                try (PreparedStatement ps = con.prepareStatement(
+                        "INSERT INTO conversation (type, dateCreation, nom, description) "
+                                + "VALUES ('GROUPE', ?, ?, '')",
+                        Statement.RETURN_GENERATED_KEYS)) {
+                    ps.setString(1, createdAt.toString());
+                    ps.setString(2, name.trim());
+                    ps.executeUpdate();
+                    try (ResultSet keys = ps.getGeneratedKeys()) {
+                        if (!keys.next()) {
+                            throw new java.sql.SQLException(
+                                    "SQLite did not return a group ID.");
+                        }
+                        groupId = keys.getInt(1);
+                    }
+                }
+
+                String participantSql = "INSERT INTO participant "
+                        + "(conversation_id, utilisateur_id, dateAdhesion, role) "
+                        + "VALUES (?, ?, ?, ?)";
+                try (PreparedStatement ps = con.prepareStatement(participantSql)) {
+                    addGroupMember(ps, groupId, creatorId, createdAt, "admin");
+                    for (int memberId : new LinkedHashSet<>(memberIds)) {
+                        addGroupMember(ps, groupId, memberId, createdAt, "membre");
+                    }
+                }
+
+                GroupInfo group = readGroupInfo(con, groupId);
+                con.commit();
+                return group;
+            } catch (java.sql.SQLException e) {
+                con.rollback();
+                throw e;
+            }
+        }
+    }
+
+    @Override
+    public GroupInfo rechercherInfos(int groupId) throws java.sql.SQLException {
+        if (groupId <= 0) {
+            throw new java.sql.SQLException("Invalid group ID.");
+        }
+        try (Connection con = DatabaseConnection.seConnecter()) {
+            if (con == null) {
+                throw new java.sql.SQLException("Unable to connect to the group database.");
+            }
+            return readGroupInfo(con, groupId);
+        }
+    }
+
+    @Override
+    public List<GroupInfo> afficherPourUtilisateur(int userId)
+            throws java.sql.SQLException {
+        if (userId <= 0) {
+            throw new java.sql.SQLException("Invalid user ID.");
+        }
+        try (Connection con = DatabaseConnection.seConnecter()) {
+            if (con == null) {
+                throw new java.sql.SQLException("Unable to connect to the group database.");
+            }
+            List<GroupInfo> groups = new ArrayList<>();
+            List<Integer> groupIds = new ArrayList<>();
+            try (PreparedStatement ps = con.prepareStatement(
+                    "SELECT c.id FROM conversation c "
+                            + "JOIN participant p ON p.conversation_id = c.id "
+                            + "WHERE c.type = 'GROUPE' AND p.utilisateur_id = ? "
+                            + "ORDER BY c.id")) {
+                ps.setInt(1, userId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        groupIds.add(rs.getInt("id"));
+                    }
+                }
+            }
+            for (int groupId : groupIds) {
+                GroupInfo group = readGroupInfo(con, groupId);
+                if (group != null) {
+                    groups.add(group);
+                }
+            }
+            return List.copyOf(groups);
+        }
+    }
+
+    private static void validateUsersExist(
+            Connection con,
+            int creatorId,
+            Set<Integer> memberIds) throws java.sql.SQLException {
+        Set<Integer> expected = new LinkedHashSet<>(memberIds);
+        expected.add(creatorId);
+        Set<Integer> found = new java.util.HashSet<>();
+        try (PreparedStatement ps = con.prepareStatement(
+                "SELECT id FROM utilisateur WHERE id = ?")) {
+            for (int userId : expected) {
+                ps.setInt(1, userId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        found.add(userId);
+                    }
+                }
+            }
+        }
+        if (!found.equals(expected)) {
+            throw new java.sql.SQLException("A group member account does not exist.");
+        }
+    }
+
+    private static void addGroupMember(
+            PreparedStatement ps,
+            int groupId,
+            int userId,
+            LocalDateTime joinedAt,
+            String role) throws java.sql.SQLException {
+        ps.setInt(1, groupId);
+        ps.setInt(2, userId);
+        ps.setString(3, joinedAt.toString());
+        ps.setString(4, role);
+        ps.executeUpdate();
+    }
+
+    private static GroupInfo readGroupInfo(Connection con, int groupId)
+            throws java.sql.SQLException {
+        String name;
+        try (PreparedStatement ps = con.prepareStatement(
+                "SELECT nom FROM conversation WHERE id = ? AND type = 'GROUPE'")) {
+            ps.setInt(1, groupId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                name = rs.getString("nom");
+            }
+        }
+
+        List<ContactInfo> members = new ArrayList<>();
+        try (PreparedStatement ps = con.prepareStatement(
+                "SELECT u.id, u.nom FROM participant p "
+                        + "JOIN utilisateur u ON u.id = p.utilisateur_id "
+                        + "WHERE p.conversation_id = ? ORDER BY p.rowid")) {
+            ps.setInt(1, groupId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    members.add(new ContactInfo(
+                            rs.getInt("id"), rs.getString("nom"), false));
+                }
+            }
+        }
+        if (members.isEmpty()) {
+            throw new java.sql.SQLException("Group has no members.");
+        }
+        return new GroupInfo(groupId, name, members);
     }
 }

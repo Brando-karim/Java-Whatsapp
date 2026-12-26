@@ -8,6 +8,7 @@ import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.DataProtocol;
 import com.whatsapp.DAO.UtilisateurDAOImpl;
 import com.whatsapp.model.MessageDeliveryStatus;
+import com.whatsapp.model.GroupInfo;
 import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
 import com.whatsapp.ui.core.ChatBackend;
@@ -201,6 +202,28 @@ class ClientHandlerIntegrationTest {
                             DataProtocol.decodeResponse(input.readLine()));
             assertEquals("INVALID_CONTACT", missing.code());
         }
+    }
+
+    @Test
+    void createsAndListsServerOwnedGroupsForEveryMember() throws Exception {
+        UtilisateurDAOImpl users = new UtilisateurDAOImpl();
+        assertTrue(users.ajouterContact(alice.getId(), bob.getId()));
+        SocketChatBackend aliceBackend = login(alice);
+        SocketChatBackend bobBackend = login(bob);
+
+        GroupInfo created = aliceBackend.createGroup(
+                        "Weekend crew", List.of(bob.getId()))
+                .toCompletableFuture().get(3, TimeUnit.SECONDS);
+
+        assertEquals("Weekend crew", created.name());
+        assertEquals(2, created.members().size());
+        assertTrue(created.members().stream().allMatch(member -> member.online()));
+        assertEquals(created.id(),
+                aliceBackend.getGroups().toCompletableFuture().get(3, TimeUnit.SECONDS)
+                        .getFirst().id());
+        assertEquals(created.id(),
+                bobBackend.getGroups().toCompletableFuture().get(3, TimeUnit.SECONDS)
+                        .getFirst().id());
     }
 
     @Test
