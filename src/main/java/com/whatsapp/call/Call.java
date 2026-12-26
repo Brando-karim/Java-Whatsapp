@@ -31,6 +31,16 @@ public class Call {
         this.dateFin = LocalDateTime.now();
     }
 
+    public void cancel() {
+        this.status = CallStatus.ANNULE;
+        this.dateFin = LocalDateTime.now();
+    }
+
+    public void expire() {
+        this.status = CallStatus.EXPIRE;
+        this.dateFin = LocalDateTime.now();
+    }
+
     public void end() {
         this.status = CallStatus.TERMINE;
         this.dateFin = LocalDateTime.now();

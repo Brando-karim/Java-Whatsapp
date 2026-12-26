@@ -1,6 +1,7 @@
 package com.whatsapp.ui.core;
 
 import com.whatsapp.model.AuthenticatedUser;
+import com.whatsapp.model.GroupInfo;
 
 import java.io.IOException;
 import java.util.List;
@@ -59,6 +60,16 @@ public interface ChatBackend extends AutoCloseable {
     default CompletionStage<ContactItem> addContact(int contactId) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("L'ajout de contact n'est pas disponible."));
+    }
+
+    default CompletionStage<List<GroupInfo>> getGroups() {
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("Group conversations are not available."));
+    }
+
+    default CompletionStage<GroupInfo> createGroup(String name, List<Integer> memberIds) {
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("Group creation is not available."));
     }
 
     /** Whether this backend currently provides chat operations. */

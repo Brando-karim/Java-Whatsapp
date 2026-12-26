@@ -2,6 +2,7 @@ package com.whatsapp.DAO;
 
 import com.whatsapp.model.ChatMessageInfo;
 import com.whatsapp.model.Fichier;
+import com.whatsapp.model.GroupInfo;
 import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
 import org.junit.jupiter.api.AfterEach;
@@ -18,6 +19,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -178,6 +180,32 @@ class DatabasePersistenceTest {
         assertEquals(1, users.afficherContacts(alice.getId()).size());
         users.supprimerContact(alice.getId(), bob.getId());
         assertFalse(users.estContact(alice.getId(), bob.getId()));
+    }
+
+    @Test
+    void groupMembershipIsPersistedAndListedForEveryMember() throws Exception {
+        CreationTables.creerTablesOuLever();
+        UtilisateurDAOImpl users = new UtilisateurDAOImpl();
+        Utilisateur alice = new Utilisateur(
+                0, "Alice", "alice-group@example.test", "secret", StatutUtilisateur.DECONNECTE);
+        Utilisateur bob = new Utilisateur(
+                0, "Bob", "bob-group@example.test", "secret", StatutUtilisateur.DECONNECTE);
+        Utilisateur carol = new Utilisateur(
+                0, "Carol", "carol-group@example.test", "secret", StatutUtilisateur.DECONNECTE);
+        users.ajouter(alice);
+        users.ajouter(bob);
+        users.ajouter(carol);
+        GroupeDAOImpl groups = new GroupeDAOImpl();
+
+        GroupInfo created = groups.creerGroupe(alice.getId(), "Friends", Set.of(bob.getId()));
+
+        assertEquals("Friends", created.name());
+        assertEquals(Set.of(alice.getId(), bob.getId()),
+                created.members().stream().map(member -> member.id())
+                        .collect(java.util.stream.Collectors.toSet()));
+        assertEquals(1, groups.afficherPourUtilisateur(bob.getId()).size());
+        assertTrue(groups.afficherPourUtilisateur(carol.getId()).isEmpty());
+        assertEquals(created, groups.rechercherInfos(created.id()));
     }
 
     @Test

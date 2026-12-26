@@ -10,6 +10,10 @@ public interface CallListener {
     default void onConnected() { }
     default void onDisconnected() { }
     default void onIncomingCall(Call call) { }
+    default void onIncomingGroupCall(
+            String room, String caller, String groupName, CallType type) { }
+    default void onGroupCallDeclined(String room, String participant) { }
+    default void onGroupCallEnded(String room) { }
     default void onCallAccepted(Call call) { }
     default void onCallRejected(String peer) { }
     default void onCallEnded(String peer) { }

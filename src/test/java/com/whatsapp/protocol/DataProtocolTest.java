@@ -2,11 +2,13 @@ package com.whatsapp.protocol;
 
 import com.whatsapp.model.ChatMessageInfo;
 import com.whatsapp.model.ContactInfo;
+import com.whatsapp.model.GroupInfo;
 import com.whatsapp.model.MessageDeliveryStatus;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.time.LocalDateTime;
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -84,5 +86,44 @@ class DataProtocolTest {
                 DataProtocol.HistoryItemResponse.class,
                 DataProtocol.decodeResponse(frame));
         assertEquals(content, decoded.message().content());
+    }
+
+    @Test
+    void roundTripsGroupRequestsAndMembershipResponses() throws Exception {
+        DataProtocol.Request createRequest = DataProtocol.decodeRequest(
+                DataProtocol.encodeGroupCreateRequest(
+                        "group-create-1", "Family 李", List.of(2, 3)));
+        assertEquals(
+                new DataProtocol.GroupCreateRequest(
+                        "group-create-1", "Family 李", List.of(2, 3)),
+                createRequest);
+        assertEquals(
+                new DataProtocol.GroupsRequest("groups-1"),
+                DataProtocol.decodeRequest(DataProtocol.encodeGroupsRequest("groups-1")));
+
+        GroupInfo group = new GroupInfo(
+                9,
+                "Family 李",
+                List.of(
+                        new ContactInfo(1, "Alice", true),
+                        new ContactInfo(2, "Zoë", false)));
+        DataProtocol.GroupsResponse decoded = assertInstanceOf(
+                DataProtocol.GroupsResponse.class,
+                DataProtocol.decodeResponse(
+                        DataProtocol.encodeGroupsResponse("groups-1", List.of(group))));
+        assertEquals(List.of(group), decoded.groups());
+
+        DataProtocol.GroupCreated created = assertInstanceOf(
+                DataProtocol.GroupCreated.class,
+                DataProtocol.decodeResponse(
+                        DataProtocol.encodeGroupCreated("group-create-1", group)));
+        assertEquals(group, created.group());
+    }
+
+    @Test
+    void rejectsDuplicateGroupMemberIds() {
+        assertThrows(IllegalArgumentException.class,
+                () -> DataProtocol.encodeGroupCreateRequest(
+                        "group-create-2", "Group", List.of(2, 2)));
     }
 }

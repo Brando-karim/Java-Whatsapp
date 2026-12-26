@@ -22,16 +22,27 @@ import java.util.function.Consumer;
 public class CallController implements CallListener {
     private final String username;
     private final Consumer<String> log;
+    private final Consumer<Boolean> connectionStateListener;
     private final CallManager manager;
 
     // Ces champs ne sont touches que sur le thread JavaFX.
     private CallWindow callWindow;
     private MeetingWindow meetingWindow;
     private IncomingCallDialog incomingDialog;
+    private String incomingGroupCallRoom;
 
     public CallController(String username, Consumer<String> log) {
+        this(username, log, connected -> {
+        });
+    }
+
+    public CallController(
+            String username,
+            Consumer<String> log,
+            Consumer<Boolean> connectionStateListener) {
         this.username = username;
         this.log = log;
+        this.connectionStateListener = connectionStateListener;
         this.manager = new CallManager(username, this);
     }
 
@@ -52,6 +63,11 @@ public class CallController implements CallListener {
         manager.joinMeeting(room, type);
     }
 
+    public void startGroupCall(int groupId, String groupName, CallType type) {
+        manager.startGroupCall(groupId, type);
+        log.accept("Appel de groupe « " + groupName + " » en cours...");
+    }
+
     public CallManager getManager() {
         return manager;
     }
@@ -60,11 +76,13 @@ public class CallController implements CallListener {
 
     @Override
     public void onConnected() {
+        connectionStateListener.accept(true);
         log.accept("Connecte au serveur d'appels en tant que " + username);
     }
 
     @Override
     public void onDisconnected() {
+        connectionStateListener.accept(false);
         log.accept("Deconnecte du serveur d'appels");
         Platform.runLater(this::closeAllWindows);
     }
@@ -79,10 +97,34 @@ public class CallController implements CallListener {
     }
 
     @Override
+    public void onIncomingGroupCall(String room, String caller, String groupName, CallType type) {
+        log.accept(caller + " vous invite à appeler le groupe « " + groupName + " »");
+        Platform.runLater(() -> {
+            incomingGroupCallRoom = room;
+            incomingDialog = new IncomingCallDialog(caller, type, groupName);
+            incomingDialog.show(
+                    () -> {
+                        incomingDialog = null;
+                        incomingGroupCallRoom = null;
+                        manager.acceptGroupCall(room);
+                    },
+                    () -> {
+                        incomingDialog = null;
+                        incomingGroupCallRoom = null;
+                        manager.rejectGroupCall(room);
+                    });
+        });
+    }
+
+    @Override
     public void onCallAccepted(Call call) {
         String peer = call.getOther(username);
         log.accept("Appel en cours avec " + peer);
         Platform.runLater(() -> {
+            if (incomingDialog != null) {
+                incomingDialog.dismiss();
+                incomingDialog = null;
+            }
             callWindow = new CallWindow(peer, call.getType(),
                     () -> { callWindow = null; manager.endCall(); },
                     manager::setMicMuted,
@@ -118,9 +160,15 @@ public class CallController implements CallListener {
 
     @Override
     public void onMeetingJoined(Meeting meeting) {
-        log.accept("Reunion " + meeting.getId() + " rejointe");
+        String title = meeting.getDisplayName();
+        log.accept("Reunion " + title + " rejointe");
         Platform.runLater(() -> {
-            meetingWindow = new MeetingWindow(meeting.getId(), username, meeting.getType(),
+            if (incomingDialog != null) {
+                incomingDialog.dismiss();
+                incomingDialog = null;
+            }
+            incomingGroupCallRoom = null;
+            meetingWindow = new MeetingWindow(title, username, meeting.getType(),
                     () -> { meetingWindow = null; manager.leaveMeeting(); },
                     manager::setMicMuted,
                     enabled -> manager.setCameraEnabled(enabled));
@@ -128,6 +176,23 @@ public class CallController implements CallListener {
                 meetingWindow.addParticipant(name);
             }
             meetingWindow.show();
+        });
+    }
+
+    @Override
+    public void onGroupCallDeclined(String room, String participant) {
+        log.accept(participant + " a décliné l'appel de groupe");
+    }
+
+    @Override
+    public void onGroupCallEnded(String room) {
+        log.accept("L'appel de groupe n'est plus disponible");
+        Platform.runLater(() -> {
+            if (room.equals(incomingGroupCallRoom) && incomingDialog != null) {
+                incomingDialog.dismiss();
+                incomingDialog = null;
+                incomingGroupCallRoom = null;
+            }
         });
     }
 
@@ -208,6 +273,12 @@ public class CallController implements CallListener {
             case "SELF" -> "vous ne pouvez pas vous appeler vous-meme";
             case "ALREADY_IN_CALL" -> "vous etes deja en communication";
             case "ALREADY_IN_MEETING" -> "vous etes deja dans une reunion";
+            case "TIMEOUT" -> "l'appel n'a pas recu de reponse";
+            case "INVALID_GROUP" -> "groupe invalide";
+            case "GROUP_NOT_FOUND" -> "groupe introuvable";
+            case "NOT_GROUP_MEMBER" -> "vous n'êtes pas membre de ce groupe";
+            case "GROUP_UNAVAILABLE" -> "groupe indisponible";
+            case "GROUP_CALL_ENDED" -> "l'appel de groupe est terminé";
             case "USERNAME_TAKEN" -> "ce nom d'utilisateur est deja connecte";
             case "INVALID_USERNAME" -> "nom d'utilisateur invalide";
             case "INVALID_MEETING" -> "nom de reunion invalide";

@@ -55,7 +55,7 @@ class CallServerTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        server = new CallServer(0);
+        server = new CallServer(0, 500);
         server.start();
         ra = new Recorder();
         rb = new Recorder();
@@ -110,6 +110,28 @@ class CallServerTest {
         alice.startCall("bob", CallType.AUDIO);
         assertEquals("incoming:alice:AUDIO", rb.next());
         alice.endCall();
+        assertEquals("ended:alice", rb.next());
+    }
+
+    @Test
+    void appelExpireQuandIlNestPasRepondu() throws Exception {
+        alice.startCall("bob", CallType.AUDIO);
+        assertEquals("incoming:alice:AUDIO", rb.next());
+        assertEquals("failed:TIMEOUT", ra.next());
+        assertEquals("failed:TIMEOUT", rb.next());
+        assertNull(alice.getCurrentCall());
+        assertNull(bob.getCurrentCall());
+    }
+
+    @Test
+    void deconnexionNotifieLaPartieAutre() throws Exception {
+        alice.startCall("bob", CallType.AUDIO);
+        assertEquals("incoming:alice:AUDIO", rb.next());
+        bob.acceptCall();
+        assertEquals("accepted", ra.next());
+        assertEquals("accepted", rb.next());
+
+        alice.disconnect();
         assertEquals("ended:alice", rb.next());
     }
 
