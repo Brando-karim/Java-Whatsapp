@@ -9,6 +9,7 @@ import com.whatsapp.DAO.MessageDAOImpl;
 import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.DataProtocol;
+import com.whatsapp.protocol.Attachment;
 import com.whatsapp.DAO.UtilisateurDAOImpl;
 import com.whatsapp.model.MessageDeliveryStatus;
 import com.whatsapp.model.GroupInfo;
@@ -44,6 +45,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -1000,6 +1002,42 @@ class ClientHandlerIntegrationTest {
         CreationTables.creerTablesOuLever();
         assertEquals(hash, dao.rechercherParEmail("old@example.test").getMotdepasse());
         assertTrue(client().login("old@example.test", "old password"));
+    }
+
+    @Test
+    void attachmentsAreDeliveredPersistedAndRestrictedToTheConversation() throws Exception {
+        var a = login(alice);
+        var b = login(bob);
+        var outsider = register("Outside", "");
+        a.addContact(bob.getId()).toCompletableFuture().get();
+        var group = a.createGroup("Files", List.of(bob.getId())).toCompletableFuture().get();
+        var received = new LinkedBlockingQueue<ChatMessage>();
+        b.setOnMessageReceived(received::add);
+        byte[] data = new byte[Attachment.CHUNK * 3 + 17];
+        new java.util.Random(1).nextBytes(data);
+        var file = new Attachment("notes 2026.pdf", data.length, "");
+        for (boolean inGroup : List.of(false, true)) {
+            int target = inGroup ? group.id() : bob.getId();
+            var ack = a.sendFile(target, inGroup, file, data).toCompletableFuture().get();
+            var event = received.poll(3, TimeUnit.SECONDS);
+            assertNotNull(event);
+            assertEquals(ack.messageId(), event.messageId());
+            assertEquals((inGroup ? "Alice · " : "") + file.descriptor(), event.text());
+            assertArrayEquals(data, b.downloadFile(event.messageId(), data.length).toCompletableFuture().get());
+            assertArrayEquals(data, a.downloadFile(event.messageId(), data.length).toCompletableFuture().get());
+            assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> outsider.downloadFile(event.messageId(), data.length).toCompletableFuture().get());
+        }
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> outsider.sendFile(group.id(), true, file, data).toCompletableFuture().get());
+        b.close();
+        var again = login(bob);
+        var history = again.getHistory(again.savedContacts().getFirst()).toCompletableFuture().get();
+        var groupHistory = again.groupChat(group.id(), null).toCompletableFuture().get();
+        for (var message : List.of(history.getFirst(), groupHistory.getFirst())) {
+            assertTrue(message.text().endsWith(file.descriptor()));
+            assertArrayEquals(data, again.downloadFile(message.messageId(), data.length).toCompletableFuture().get());
+        }
     }
 
     @Test

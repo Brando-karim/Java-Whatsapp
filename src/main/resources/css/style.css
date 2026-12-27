@@ -623,3 +623,17 @@
 .voice-button:focused { -fx-border-color: -deep-blue; -fx-border-radius: 18; }
 .progress-bar > .track { -fx-background-color: -edge; -fx-background-radius: 6; }
 .progress-bar > .bar { -fx-background-color: -blue; -fx-background-radius: 6; -fx-padding: 3; }
+
+.file-action, .file-preview {
+    -fx-background-color: -paper;
+    -fx-background-radius: 8;
+    -fx-border-radius: 8;
+    -fx-border-color: -edge;
+    -fx-text-fill: -deep-blue;
+    -fx-font-weight: bold;
+    -fx-padding: 5 10;
+    -fx-cursor: hand;
+}
+.file-preview { -fx-padding: 3; }
+.file-action:hover, .file-preview:hover { -fx-background-color: -selected; }
+.file-action:focused, .file-preview:focused { -fx-border-color: -blue; }

@@ -3,6 +3,7 @@ package com.whatsapp.ui.core;
 import com.whatsapp.model.AuthenticatedUser;
 import com.whatsapp.model.GroupInfo;
 import com.whatsapp.model.UserProfile;
+import com.whatsapp.protocol.Attachment;
 
 import java.io.IOException;
 import java.util.List;
@@ -110,6 +111,14 @@ public interface ChatBackend extends AutoCloseable {
     CompletionStage<List<ChatMessage>> getHistory(ContactItem contact);
 
     CompletionStage<ChatMessage> sendMessage(ContactItem contact, String text);
+
+    default CompletionStage<ChatMessage> sendFile(int targetId, boolean group, Attachment file, byte[] data) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
+
+    default CompletionStage<byte[]> downloadFile(int messageId, int size) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
 
     CompletionStage<Void> markRead(ChatMessage message);
 

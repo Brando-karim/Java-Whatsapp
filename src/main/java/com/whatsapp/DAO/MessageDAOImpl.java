@@ -32,6 +32,11 @@ public class MessageDAOImpl implements IMessageDAO {
             int destinataireId,
             String requestId,
             String contenu) throws SQLException {
+        return enregistrerMessagePrive(expediteurId, destinataireId, requestId, contenu, null);
+    }
+
+    public ChatMessageInfo enregistrerMessagePrive(int expediteurId, int destinataireId,
+            String requestId, String contenu, byte[] file) throws SQLException {
         if (expediteurId <= 0 || destinataireId <= 0 || expediteurId == destinataireId) {
             throw new SQLException("Invalid private-message participants.");
         }
@@ -106,6 +111,7 @@ public class MessageDAOImpl implements IMessageDAO {
                         }
                     }
 
+                    if (file != null) FichierDAOImpl.store(con, messageId, expediteurId, contenu, file);
                     con.commit();
                     return new ChatMessageInfo(
                             messageId,

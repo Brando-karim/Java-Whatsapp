@@ -1,6 +1,7 @@
 package com.whatsapp.DAO;
 
 import com.whatsapp.model.Fichier;
+import com.whatsapp.protocol.Attachment;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -11,6 +12,47 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class FichierDAOImpl implements IFichierDAO {
+
+    // Use the caller's transaction so a failed upload never leaves an empty bubble.
+    static void store(Connection db, int messageId, int sender, String text, byte[] bytes)
+            throws SQLException {
+        Attachment file = Attachment.parse(text);
+        if (file == null || bytes.length != file.size()) throw new SQLException("Invalid file");
+        try (var insert = db.prepareStatement("""
+                INSERT INTO fichier(message_id,sender_id,nom,chemin,taille,storage_reference,
+                                    type_piece_jointe,payload)
+                VALUES(?,?,?,'',?,?,?,?)
+                """)) {
+            insert.setInt(1, messageId);
+            insert.setInt(2, sender);
+            insert.setString(3, file.name());
+            insert.setInt(4, file.size());
+            insert.setString(5, "sqlite:" + messageId);
+            insert.setString(6, file.preview().isEmpty() ? "OTHER" : "IMAGE");
+            insert.setBytes(7, bytes);
+            insert.executeUpdate();
+        }
+    }
+
+    public byte[] download(int messageId, int viewer) throws SQLException {
+        try (var db = DatabaseConnection.seConnecter()) {
+            if (db == null) throw new SQLException("Database unavailable");
+            try (var query = db.prepareStatement("""
+                    SELECT f.payload FROM fichier f JOIN message m ON m.id=f.message_id
+                    JOIN participant p ON p.conversation_id=m.conversation_id
+                    WHERE f.message_id=? AND p.utilisateur_id=? AND f.payload IS NOT NULL
+                    AND length(f.payload) <= ?
+                    """)) {
+                query.setInt(1, messageId);
+                query.setInt(2, viewer);
+                query.setInt(3, Attachment.MAX_BYTES);
+                try (var result = query.executeQuery()) {
+                    if (!result.next()) throw new SQLException("File unavailable");
+                    return result.getBytes(1);
+                }
+            }
+        }
+    }
 
     private static final String SELECT_ATTACHMENT =
             "SELECT id, message_id, sender_id, nom, chemin, format, taille, "

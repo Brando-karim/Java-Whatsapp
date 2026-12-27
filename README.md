@@ -5,6 +5,21 @@ The desktop client uses a blue Messenger-inspired theme. Its logo appears only
 on the sign-in and registration screens. The repository name, Java packages,
 Maven artifact and configuration keys retain their original technical names.
 
+## Files and images
+
+In a private chat or group, select the paperclip, choose one file (up to 10 MiB)
+and confirm the recipient. Click a JPEG or PNG thumbnail to enlarge it. Choose
+**Enregistrer…** to save the original file. Other formats, including photos
+too large to preview, are available as downloads. LOQUI never launches a
+downloaded file automatically.
+
+Update the server and all clients together. The server adds a nullable
+`fichier.payload` column to SQLite at startup. Original files remain in the
+server database with their messages, so allow enough disk space for uploads
+and backups. Downloads require conversation membership. Transfers use the
+existing chat port and share its lack of transport encryption. Use a trusted
+network and avoid sensitive files.
+
 ## Voice messages
 
 In a private chat or group, click the microphone to start recording.

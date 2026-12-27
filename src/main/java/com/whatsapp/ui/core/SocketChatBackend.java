@@ -10,6 +10,8 @@ import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
 import com.whatsapp.protocol.ContactProtocol;
 import com.whatsapp.protocol.DataProtocol;
+import com.whatsapp.protocol.Attachment;
+import java.io.ByteArrayOutputStream;
 import com.whatsapp.protocol.PresenceProtocol;
 
 import java.io.BufferedReader;
@@ -493,6 +495,10 @@ public class SocketChatBackend implements ChatBackend {
             while ((line = reader.readLine()) != null) {
                 if (!isCurrentSession(source, generation)) {
                     break;
+                }
+                if (line.startsWith("FILE_")) {
+                    handleFileResponse(line, generation);
+                    continue;
                 }
                 if (PresenceProtocol.isPresenceFrame(line)) {
                     handlePresenceEvent(PresenceProtocol.decode(line), generation);
@@ -1064,7 +1070,92 @@ public class SocketChatBackend implements ChatBackend {
         throw new IOException("Unsupported chat response.");
     }
 
+    @Override
+    public CompletionStage<ChatMessage> sendFile(int targetId, boolean group, Attachment file, byte[] data) {
+        if (targetId <= 0 || data.length != file.size()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid attachment"));
+        }
+        String id = newRequestId();
+        String descriptor = file.descriptor();
+        PendingRequest request;
+        CompletableFuture<ChatMessage> result;
+        if (group) {
+            var pending = new GroupChatPending();
+            request = pending;
+            result = pending.future.thenApply(List::getFirst);
+        } else {
+            var pending = new SendPending(targetId, descriptor);
+            request = pending;
+            result = pending.future;
+        }
+        long generation = registerPending(id, request, 120);
+        // A single writer job prevents two uploads from mixing on one session.
+        write(generation, out -> {
+            out.println("FILE_BEGIN|" + id + "|" + data.length);
+            for (int offset = 0; offset < data.length; offset += Attachment.CHUNK) {
+                if (request.future().isDone() || out.checkError()) return;
+                out.println("FILE_PART|" + id + "|" + Attachment.chunk(data, offset));
+            }
+            if (!request.future().isDone()) {
+                out.println("FILE_SEND|" + id + "|" + (group ? "group" : "private")
+                        + "|" + targetId + "|" + descriptor);
+            }
+        }).whenComplete((ignored, failure) -> {
+            if (failure != null) failPending(id, generation, asIOException(failure));
+        });
+        return result;
+    }
+
+    private static final class DownloadPending extends PendingRequest {
+        final ByteArrayOutputStream data = new ByteArrayOutputStream();
+        final int size;
+        final CompletableFuture<byte[]> future = new CompletableFuture<>();
+        DownloadPending(int size) { this.size = size; }
+        CompletableFuture<?> future() { return future; }
+        void fail(IOException failure) { future.completeExceptionally(failure); }
+    }
+
+    @Override
+    public CompletionStage<byte[]> downloadFile(int messageId, int size) {
+        if (messageId <= 0 || size < 0 || size > Attachment.MAX_BYTES) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid download"));
+        }
+        String id = newRequestId();
+        var request = new DownloadPending(size);
+        long generation = registerPending(id, request, 120);
+        writeLine("FILE_GET|" + id + "|" + messageId, generation).whenComplete((ignored, failure) -> {
+            if (failure != null) failPending(id, generation, asIOException(failure));
+        });
+        return request.future;
+    }
+
+    private void handleFileResponse(String line, long generation) {
+        String[] p = line.split("[|]", 3);
+        if (p.length < 2) return;
+        PendingRequest request = pendingRequest(p[1], generation);
+        if (request == null) return;
+        if (request instanceof DownloadPending download) {
+            if ("FILE_DONE".equals(p[0]) && download.size == download.data.size()) {
+                download.future.complete(download.data.toByteArray());
+                return;
+            }
+            if ("FILE_DATA".equals(p[0]) && p.length == 3) {
+                try {
+                    Attachment.append(download.data, p[2], download.size);
+                    return;
+                } catch (IllegalArgumentException malformed) {
+                    // Fail this transfer without disconnecting the chat.
+                }
+            }
+        }
+        failPending(p[1], generation, new IOException("Attachment unavailable"));
+    }
+
     private CompletableFuture<Void> writeLine(String line, long generation) {
+        return write(generation, out -> out.println(line));
+    }
+
+    private CompletableFuture<Void> write(long generation, java.util.function.Consumer<PrintWriter> action) {
         Socket expectedSocket;
         PrintWriter expectedOutput;
         synchronized (lifecycleLock) {
@@ -1084,7 +1175,7 @@ public class SocketChatBackend implements ChatBackend {
                     throw new CompletionException(new IOException("Not connected to the server."));
                 }
             }
-            expectedOutput.println(line);
+            action.accept(expectedOutput);
             if (expectedOutput.checkError()) {
                 throw new CompletionException(new IOException("Could not send request."));
             }
@@ -1092,6 +1183,10 @@ public class SocketChatBackend implements ChatBackend {
     }
 
     private long registerPending(String requestId, PendingRequest request) {
+        return registerPending(requestId, request, RESPONSE_TIMEOUT_SECONDS);
+    }
+
+    private long registerPending(String requestId, PendingRequest request, int timeoutSeconds) {
         long generation;
         synchronized (lifecycleLock) {
             if (!authenticated || closed) {
@@ -1102,7 +1197,7 @@ public class SocketChatBackend implements ChatBackend {
             pendingRequests.put(requestId, request);
             generation = activeGeneration;
         }
-        request.future().orTimeout(RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        request.future().orTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .whenComplete((ignored, failure) ->
                         pendingRequests.remove(requestId, request));
         return generation;

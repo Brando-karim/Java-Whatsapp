@@ -1,6 +1,8 @@
 package com.whatsapp.ui.chat;
 
 import com.whatsapp.ui.core.ChatMessage;
+import com.whatsapp.ui.core.ChatBackend;
+import com.whatsapp.protocol.Attachment;
 import com.whatsapp.media.VoiceNote;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -19,6 +21,10 @@ public final class MessageBubble {
     }
 
     public static HBox create(ChatMessage message, VoiceControls voice) {
+        return create(message, voice, null);
+    }
+
+    public static HBox create(ChatMessage message, VoiceControls voice, ChatBackend backend) {
         Label time = new Label(message.time().format(TIME_FORMAT));
         time.getStyleClass().add("bubble-time");
         HBox timeRow = new HBox(time);
@@ -28,17 +34,20 @@ public final class MessageBubble {
         String body = message.text();
         // Incoming group messages include the sender's display name.
         int separator = !message.mine() && message.contactKey().startsWith("group:")
-                ? body.lastIndexOf(" · " + VoiceNote.PREFIX) : -1;
-        String note = separator < 0 ? body : body.substring(separator + 3);
-        boolean audio = VoiceNote.valid(note);
-        if (!audio || separator >= 0) {
-            Label text = new Label(audio ? body.substring(0, separator) : body);
+                ? body.lastIndexOf(" · ") : -1;
+        String payload = separator < 0 ? body : body.substring(separator + 3);
+        boolean audio = VoiceNote.valid(payload);
+        Attachment file = backend == null ? null : Attachment.parse(payload);
+        boolean media = audio || file != null;
+        if (!media || separator >= 0) {
+            Label text = new Label(media ? body.substring(0, separator) : body);
             text.setWrapText(true);
             text.setMaxWidth(360);
             text.getStyleClass().add("bubble-text");
             bubble.getChildren().add(text);
         }
-        if (audio) bubble.getChildren().add(voice.player(note));
+        if (audio) bubble.getChildren().add(voice.player(payload));
+        if (file != null) bubble.getChildren().add(AttachmentView.card(backend, message.messageId(), file));
         bubble.getChildren().add(timeRow);
         bubble.getStyleClass().add(message.mine() ? "bubble-mine" : "bubble-other");
 

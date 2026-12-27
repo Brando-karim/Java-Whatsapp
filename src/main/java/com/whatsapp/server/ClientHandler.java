@@ -13,6 +13,9 @@ import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
 import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
+import com.whatsapp.protocol.Attachment;
+import com.whatsapp.DAO.FichierDAOImpl;
+import java.io.ByteArrayOutputStream;
 import com.whatsapp.protocol.ContactProtocol;
 import com.whatsapp.protocol.DataProtocol;
 
@@ -246,6 +249,8 @@ public class ClientHandler implements Runnable {
                         return;
                     }
                     clientManager.publishPresence(userId, this, true);
+                } else if (jsonMessagingProtocol && command.startsWith("FILE_")) {
+                    handleFile(command);
                 } else if (ChatProtocol.isJsonSendRequest(command)) {
                     handleJsonMessageRequest(command);
                 } else if (DataProtocol.isJsonFrame(command)) {
@@ -333,11 +338,76 @@ public class ClientHandler implements Runnable {
         }
     }
 
+    // The socket reader owns one bounded upload. Nothing is persisted until FILE_SEND.
+    private String uploadId;
+    private int uploadSize;
+    private ByteArrayOutputStream upload;
+
+    private void handleFile(String command) {
+        String[] p = command.split("[|]", 5);
+        if (p.length < 3 || !p[1].matches("[a-zA-Z0-9-]{1,64}")) return;
+        String id = p[1];
+        try {
+            switch (p[0]) {
+                case "FILE_GET" -> {
+                    byte[] bytes = new FichierDAOImpl().download(Integer.parseInt(p[2]), userId);
+                    for (int offset = 0; offset < bytes.length; offset += Attachment.CHUNK) {
+                        if (!sendMessage("FILE_DATA|" + id + "|" + Attachment.chunk(bytes, offset))) return;
+                    }
+                    sendMessage("FILE_DONE|" + id);
+                }
+                case "FILE_BEGIN" -> {
+                    int size = Integer.parseInt(p[2]);
+                    if (size < 0 || size > Attachment.MAX_BYTES) throw new IllegalArgumentException();
+                    uploadSize = size;
+                    uploadId = id;
+                    upload = new ByteArrayOutputStream();
+                }
+                case "FILE_PART" -> {
+                    if (!id.equals(uploadId)) throw new IllegalArgumentException();
+                    Attachment.append(upload, p[2], uploadSize);
+                }
+                case "FILE_SEND" -> {
+                    if (!id.equals(uploadId) || p.length != 5) throw new IllegalArgumentException();
+                    int target = Integer.parseInt(p[3]);
+                    Attachment file = Attachment.parse(p[4]);
+                    if (target <= 0 || file == null || file.size() != uploadSize || uploadSize != upload.size()) {
+                        throw new IllegalArgumentException();
+                    }
+                    byte[] bytes = upload.toByteArray();
+                    upload = null;
+                    uploadId = null;
+                    if (p[2].equals("group")) {
+                        handleGroupChat(new DataProtocol.GroupChat(id, target, p[4]), bytes);
+                    } else if (p[2].equals("private")) {
+                        processPrivateMessage(id, target, p[4], true, bytes);
+                    } else throw new IllegalArgumentException();
+                }
+                default -> throw new IllegalArgumentException();
+            }
+        } catch (SQLException | IllegalArgumentException failure) {
+            if (id.equals(uploadId)) {
+                uploadId = null;
+                upload = null;
+            }
+            sendMessage("FILE_ERROR|" + id);
+        }
+    }
+
     private void processPrivateMessage(
             String requestId,
             int recipientId,
             String content,
             boolean jsonProtocol) {
+        processPrivateMessage(requestId, recipientId, content, jsonProtocol, null);
+    }
+
+    private void processPrivateMessage(String requestId, int recipientId, String content,
+            boolean jsonProtocol, byte[] file) {
+        if (file == null && Attachment.parse(content) != null) {
+            sendMessageError(requestId, "INVALID_FILE", "Missing file data.", jsonProtocol);
+            return;
+        }
         if (recipientId == userId) {
             sendMessageError(requestId, "INVALID_RECIPIENT",
                     "You cannot message yourself.", jsonProtocol);
@@ -361,7 +431,7 @@ public class ClientHandler implements Runnable {
         ChatMessageInfo message;
         try {
             message = messageDAO.enregistrerMessagePrive(
-                    userId, recipientId, requestId, content);
+                    userId, recipientId, requestId, content, file);
         } catch (SQLException e) {
             System.err.println("Could not persist a message from user ID " + userId + ": "
                     + e.getMessage());
@@ -500,7 +570,7 @@ public class ClientHandler implements Runnable {
         }
 
         if (request instanceof DataProtocol.GroupChat chat) {
-            handleGroupChat(chat);
+            handleGroupChat(chat, null);
             return;
         }
 
@@ -697,7 +767,11 @@ public class ClientHandler implements Runnable {
         if (peer != null && peer.supportsJsonMessagingProtocol()) peer.sendMessage(event);
     }
 
-    private void handleGroupChat(DataProtocol.GroupChat chat) {
+    private void handleGroupChat(DataProtocol.GroupChat chat, byte[] file) {
+        if (file == null && chat.content() != null && Attachment.parse(chat.content()) != null) {
+            sendMessage(DataProtocol.encodeError(chat.requestId(), "INVALID_FILE", "Missing file data."));
+            return;
+        }
         try {
             GroupInfo group = groupeDAO.rechercherInfos(chat.groupId());
             if (group == null || group.members().stream().noneMatch(m -> m.id() == userId)) {
@@ -721,7 +795,7 @@ public class ClientHandler implements Runnable {
                 }
                 return;
             }
-            var messages = List.of(groupeDAO.send(group.id(), userId, username, chat.content()));
+            var messages = List.of(groupeDAO.send(group.id(), userId, username, chat.content(), file));
             sendMessage(DataProtocol.groupMessages(chat.requestId(), messages));
             String event = DataProtocol.groupMessages("event", messages);
             for (ContactInfo member : group.members()) {
