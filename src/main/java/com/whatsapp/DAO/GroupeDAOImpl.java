@@ -2,6 +2,8 @@
 package com.whatsapp.DAO;
 
 import com.whatsapp.model.Groupe;
+import com.whatsapp.protocol.DataProtocol.GroupMessage;
+import java.sql.SQLException;
 import com.whatsapp.model.ContactInfo;
 import com.whatsapp.model.GroupInfo;
 import com.whatsapp.model.Participant;
@@ -200,7 +202,7 @@ public class GroupeDAOImpl implements IGroupeDAO {
             throw new java.sql.SQLException("Invalid group creation request.");
         }
 
-        try (Connection con = DatabaseConnection.seConnecter()) {
+        try (Connection con = DatabaseConnection.forWriteTransaction()) {
             if (con == null) {
                 throw new java.sql.SQLException("Unable to connect to the group database.");
             }
@@ -244,6 +246,54 @@ public class GroupeDAOImpl implements IGroupeDAO {
                 throw e;
             }
         }
+    }
+
+    public GroupMessage send(int groupId, int userId, String name, String text) throws SQLException {
+        String now = LocalDateTime.now().toString();
+        try (Connection db = DatabaseConnection.seConnecter()) {
+            if (db == null) throw new SQLException("Group database unavailable");
+            try (var insert = db.prepareStatement("""
+                    INSERT INTO message(conversation_id, expediteur_id, type, contenu, dateEnvoi)
+                    SELECT c.id, p.utilisateur_id, 'NORMAL', ?, ?
+                    FROM conversation c JOIN participant p ON c.id=p.conversation_id
+                    WHERE c.type='GROUPE' AND c.id=? AND p.utilisateur_id=?
+                    """, Statement.RETURN_GENERATED_KEYS)) {
+                insert.setString(1, text);
+                insert.setString(2, now);
+                insert.setInt(3, groupId);
+                insert.setInt(4, userId);
+                if (insert.executeUpdate() != 1) throw new SQLException("Not a group member");
+                try (var keys = insert.getGeneratedKeys()) {
+                    if (!keys.next()) throw new SQLException("Missing group message ID");
+                    return new GroupMessage(groupId, keys.getInt(1), userId, name, text, now);
+                }
+            }
+        }
+    }
+
+    public List<GroupMessage> history(int groupId, int userId) throws SQLException {
+        List<GroupMessage> messages = new ArrayList<>();
+        try (Connection db = DatabaseConnection.seConnecter()) {
+            if (db == null) throw new SQLException("Group database unavailable");
+            try (var query = db.prepareStatement("""
+                    SELECT m.id, u.id, u.nom, m.contenu, m.dateEnvoi
+                    FROM message m JOIN utilisateur u ON u.id=m.expediteur_id
+                    JOIN conversation c ON c.id=m.conversation_id
+                    JOIN participant p ON p.conversation_id=c.id
+                    WHERE c.type='GROUPE' AND c.id=? AND p.utilisateur_id=? AND m.type='NORMAL'
+                    ORDER BY m.id DESC LIMIT 500
+                    """)) {
+                query.setInt(1, groupId);
+                query.setInt(2, userId);
+                try (var rows = query.executeQuery()) {
+                    while (rows.next()) {
+                        messages.add(new GroupMessage(groupId, rows.getInt(1), rows.getInt(2),
+                                rows.getString(3), rows.getString(4), rows.getString(5)));
+                    }
+                }
+            }
+        }
+        return messages.reversed();
     }
 
     @Override

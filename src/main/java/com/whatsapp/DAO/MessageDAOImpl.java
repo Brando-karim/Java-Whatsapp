@@ -45,7 +45,7 @@ public class MessageDAOImpl implements IMessageDAO {
 
         SQLException lastFailure = null;
         for (int attempt = 0; attempt < 3; attempt++) {
-            try (Connection con = DatabaseConnection.seConnecter()) {
+            try (Connection con = DatabaseConnection.forWriteTransaction()) {
                 if (con == null) {
                     throw new SQLException("Unable to connect to the message database.");
                 }
@@ -141,7 +141,7 @@ public class MessageDAOImpl implements IMessageDAO {
             throw new SQLException("Invalid private-history request.");
         }
 
-        try (Connection con = DatabaseConnection.seConnecter()) {
+        try (Connection con = DatabaseConnection.forWriteTransaction()) {
             if (con == null) {
                 throw new SQLException("Unable to connect to the message database.");
             }

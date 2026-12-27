@@ -1,15 +1,15 @@
 package com.whatsapp.ui.group;
 
 import com.whatsapp.ui.core.ContactItem;
+import com.whatsapp.ui.profile.Avatars;
 import com.whatsapp.ui.util.Styles;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
-import javafx.scene.control.ListCell;
-import javafx.scene.control.ListView;
-import javafx.scene.control.SelectionMode;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
@@ -29,6 +29,11 @@ public final class CreateGroupDialog {
     public static void show(Window owner,
                             List<ContactItem> contacts,
                             BiConsumer<String, List<ContactItem>> onCreate) {
+        show(owner, contacts, onCreate, null);
+    }
+
+    public static void show(Window owner, List<ContactItem> contacts,
+                            BiConsumer<String, List<ContactItem>> onCreate, Avatars avatars) {
         Stage dialog = new Stage();
         dialog.initOwner(owner);
         dialog.initModality(Modality.WINDOW_MODAL);
@@ -40,27 +45,19 @@ public final class CreateGroupDialog {
         TextField nameField = new TextField();
         nameField.setPromptText("Nom du groupe");
 
-        ListView<ContactItem> list = new ListView<>();
-        list.getStyleClass().add("contact-list");
-        list.getItems().addAll(contacts);
-        list.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
-        list.setCellFactory(lv -> new ListCell<>() {
-            @Override
-            protected void updateItem(ContactItem contact, boolean empty) {
-                super.updateItem(contact, empty);
-                String identifier = contact == null
-                        ? ""
-                        : contact.userId() != null
-                                ? "ID " + contact.userId()
-                                : contact.mockConversationKey();
-                setText(empty || contact == null
-                        ? null
-                        : contact.name() + " (" + identifier + ")");
-            }
-        });
-
-        Label hint = new Label(
-                "Choisir au moins un membre (Ctrl + clic pour en sélectionner plusieurs)");
+        VBox choices = new VBox(10);
+        choices.setPadding(new Insets(10));
+        var boxes = contacts.stream().map(contact -> {
+            CheckBox box = new CheckBox(contact.name() + " · ID " + contact.userId());
+            if (avatars != null) box.setGraphic(avatars.user(contact.userId(), contact.name(), 30));
+            choices.getChildren().add(box);
+            return box;
+        }).toList();
+        ScrollPane list = new ScrollPane(choices);
+        list.setFitToWidth(true);
+        VBox.setVgrow(list, javafx.scene.layout.Priority.ALWAYS);
+        Label hint = new Label(contacts.isEmpty() ? "Ajoutez des contacts avant de créer un groupe."
+                : "Cochez les contacts à inviter. Vous serez ajouté automatiquement.");
         hint.setWrapText(true);
         hint.getStyleClass().add("dialog-hint");
         Label errorLabel = new Label();
@@ -74,9 +71,10 @@ public final class CreateGroupDialog {
 
         createButton.setOnAction(e -> {
             String name = nameField.getText().trim();
-            List<ContactItem> chosen = List.copyOf(list.getSelectionModel().getSelectedItems());
-            if (name.isEmpty()) {
-                errorLabel.setText("Donnez un nom au groupe.");
+            List<ContactItem> chosen = java.util.stream.IntStream.range(0, boxes.size())
+                    .filter(i -> boxes.get(i).isSelected()).mapToObj(contacts::get).toList();
+            if (name.isEmpty() || name.length() > 100) {
+                errorLabel.setText("Nom obligatoire, 100 caractères maximum.");
                 return;
             }
             if (chosen.isEmpty()) {

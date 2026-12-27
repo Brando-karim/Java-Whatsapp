@@ -8,6 +8,9 @@ import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
+import javafx.scene.control.ListCell;
+import java.util.List;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
@@ -27,6 +30,7 @@ public final class AddContactDialog {
     }
 
     public static void show(Window owner,
+                            CompletionStage<List<ContactItem>> directory,
                             IntFunction<CompletionStage<ContactItem>> onSubmit,
                             Consumer<ContactItem> onAdded) {
         Stage dialog = new Stage();
@@ -37,12 +41,33 @@ public final class AddContactDialog {
         Label title = new Label("Ajouter un contact");
         title.getStyleClass().add("dialog-title");
 
-        Label hint = new Label("Entrez l'identifiant numérique de l'utilisateur à ajouter :");
+        Label hint = new Label("Recherchez un utilisateur par nom ou identifiant.");
         hint.setWrapText(true);
         hint.getStyleClass().add("dialog-hint");
 
         TextField idField = new TextField();
-        idField.setPromptText("Ex : 2");
+        idField.setPromptText("Nom ou identifiant");
+        ListView<ContactItem> results = new ListView<>();
+        results.setPlaceholder(new Label("Chargement…"));
+        results.setCellFactory(view -> new ListCell<>() {
+            protected void updateItem(ContactItem item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty || item == null ? null : item.name() + " · ID " + item.userId());
+            }
+        });
+        directory.whenComplete((users, failure) -> Platform.runLater(() -> {
+            results.setPlaceholder(new Label(failure == null ? "Aucun résultat" : "Recherche indisponible"));
+            if (failure != null) return;
+            Consumer<String> filter = value -> {
+                String query = value.strip().toLowerCase(java.util.Locale.ROOT);
+                results.getSelectionModel().clearSelection();
+                results.getItems().setAll(users.stream().filter(u ->
+                        u.name().toLowerCase(java.util.Locale.ROOT).contains(query)
+                                || u.userId().toString().equals(query)).toList());
+            };
+            idField.textProperty().addListener((obs, old, value) -> filter.accept(value));
+            filter.accept(idField.getText());
+        }));
 
         Label errorLabel = new Label();
         errorLabel.setWrapText(true);
@@ -58,9 +83,10 @@ public final class AddContactDialog {
             String raw = idField.getText().trim();
             int contactId;
             try {
-                contactId = Integer.parseInt(raw);
+                ContactItem selected = results.getSelectionModel().getSelectedItem();
+                contactId = selected == null ? Integer.parseInt(raw) : selected.userId();
             } catch (NumberFormatException ex) {
-                errorLabel.setText("Veuillez saisir un identifiant numérique valide.");
+                errorLabel.setText("Sélectionnez un utilisateur ou saisissez son ID.");
                 return;
             }
             if (contactId <= 0) {
@@ -90,11 +116,11 @@ public final class AddContactDialog {
         HBox buttons = new HBox(10, addButton, cancelButton);
         buttons.setAlignment(Pos.CENTER_RIGHT);
 
-        VBox box = new VBox(12, title, hint, idField, errorLabel, buttons);
+        VBox box = new VBox(12, title, hint, idField, results, errorLabel, buttons);
         box.setPadding(new Insets(18));
         box.getStyleClass().add("dialog-root");
 
-        Scene scene = new Scene(box, 360, 230);
+        Scene scene = new Scene(box, 390, 440);
         Styles.apply(scene);
         dialog.setScene(scene);
         dialog.showAndWait();

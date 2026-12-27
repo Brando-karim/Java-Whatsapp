@@ -4,6 +4,12 @@ import com.whatsapp.DAO.CreationTables;
 import com.whatsapp.DAO.GroupeDAOImpl;
 import com.whatsapp.DAO.UtilisateurDAOImpl;
 import com.whatsapp.media.MediaPacket;
+import com.whatsapp.server.ClientManager;
+import com.whatsapp.server.ClientHandler;
+import com.whatsapp.ui.core.SocketChatBackend;
+import java.net.ServerSocket;
+import java.util.ArrayList;
+import java.util.List;
 import com.whatsapp.meeting.Meeting;
 import com.whatsapp.model.GroupInfo;
 import com.whatsapp.model.StatutUtilisateur;
@@ -33,6 +39,9 @@ class GroupCallServerTest {
     Path tempDir;
 
     private String previousDatabasePath;
+    private final ClientManager sessions = new ClientManager();
+    private final List<SocketChatBackend> clients = new ArrayList<>();
+    private final List<Thread> handlers = new ArrayList<>();
     private CallServer server;
     private CallManager alice;
     private CallManager bob;
@@ -65,7 +74,7 @@ class GroupCallServerTest {
                 "Weekend crew",
                 Set.of(bobUser.getId(), carolUser.getId(), daveUser.getId()));
 
-        server = new CallServer(0);
+        server = new CallServer(0, CallServer.DEFAULT_CALL_TIMEOUT_MILLIS, sessions);
         server.start();
         aliceRecorder = new Recorder();
         bobRecorder = new Recorder();
@@ -80,13 +89,15 @@ class GroupCallServerTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws Exception {
         alice.disconnect();
         bob.disconnect();
         carol.disconnect();
         dave.disconnect();
         mallory.disconnect();
         server.stop();
+        for (var client : clients) client.close();
+        for (var thread : handlers) thread.join(3000);
         if (previousDatabasePath == null) {
             System.clearProperty("whatsapp.database.path");
         } else {
@@ -111,33 +122,46 @@ class GroupCallServerTest {
         assertEquals(CallType.AUDIO, carolInvite.type());
 
         dave.rejectGroupCall(daveInvite.room());
-        assertEquals("declined:Dave", aliceRecorder.nextEvent());
+        assertEquals("declined:Dave #4", aliceRecorder.nextEvent());
         bob.acceptGroupCall(bobInvite.room());
         Meeting bobMeeting = bobRecorder.nextMeeting();
         assertEquals(aliceMeeting.getId(), bobMeeting.getId());
-        assertEquals("joined:Bob", aliceRecorder.nextEvent());
+        assertEquals("joined:Bob #2", aliceRecorder.nextEvent());
 
         carol.acceptGroupCall(carolInvite.room());
         Meeting carolMeeting = carolRecorder.nextMeeting();
         assertEquals(aliceMeeting.getId(), carolMeeting.getId());
-        assertEquals("joined:Carol", aliceRecorder.nextEvent());
-        assertEquals("joined:Carol", bobRecorder.nextEvent());
+        assertEquals("joined:Carol #3", aliceRecorder.nextEvent());
+        assertEquals("joined:Carol #3", bobRecorder.nextEvent());
 
         byte[] frame = {3, 1, 4, 1, 5};
         alice.sendMedia(MediaPacket.TYPE_VIDEO, frame);
-        assertArrayEquals(frame, bobRecorder.nextFrame("Alice"));
-        assertArrayEquals(frame, carolRecorder.nextFrame("Alice"));
+        assertArrayEquals(frame, bobRecorder.nextFrame("Alice #1"));
+        assertArrayEquals(frame, carolRecorder.nextFrame("Alice #1"));
 
         bob.leaveMeeting();
-        assertEquals("left:Bob", aliceRecorder.nextEvent());
-        assertEquals("left:Bob", carolRecorder.nextEvent());
+        assertEquals("left:Bob #2", aliceRecorder.nextEvent());
+        assertEquals("left:Bob #2", carolRecorder.nextEvent());
     }
 
     private CallManager connect(String username, Recorder recorder) throws Exception {
-        CallManager manager = new CallManager(username, recorder);
-        manager.connect("localhost", server.getPort());
-        assertEquals("connected", recorder.nextEvent());
-        return manager;
+        try (var socket = new ServerSocket(0)) {
+            var chat = new SocketChatBackend("localhost", socket.getLocalPort());
+            clients.add(chat);
+            handlers.add(Thread.startVirtualThread(() -> {
+                try {
+                    new ClientHandler(socket.accept(), sessions).run();
+                } catch (java.io.IOException e) {
+                    throw new AssertionError(e);
+                }
+            }));
+            assertTrue(chat.login(username.toLowerCase() + "@group-test.example", "test-password"));
+            CallManager manager = new CallManager(
+                    CallSignal.identity(chat.getAuthenticatedUser().id(), username), recorder);
+            manager.connect("localhost", server.getPort(), chat.callToken());
+            assertEquals("connected", recorder.nextEvent());
+            return manager;
+        }
     }
 
     private static Utilisateur createUser(UtilisateurDAOImpl users, String name)

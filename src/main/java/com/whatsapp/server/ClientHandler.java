@@ -1,5 +1,6 @@
 package com.whatsapp.server;
 
+import com.whatsapp.DAO.Passwords;
 import com.whatsapp.DAO.MessageDAOImpl;
 import com.whatsapp.DAO.GroupeDAOImpl;
 import com.whatsapp.DAO.UtilisateurDAOImpl;
@@ -36,6 +37,27 @@ public class ClientHandler implements Runnable {
     private final UtilisateurDAOImpl utilisateurDAO = new UtilisateurDAOImpl();
     private final MessageDAOImpl messageDAO = new MessageDAOImpl();
     private final GroupeDAOImpl groupeDAO = new GroupeDAOImpl();
+
+    private final Set<Integer> watchedAvatars = new java.util.HashSet<>();
+    private final String callToken = UUID.randomUUID().toString();
+
+    private Socket callSocket;
+
+    public synchronized boolean attachCall(String name, String token, Socket socket) {
+        if (!jsonMessagingProtocol || !callToken.equals(token)
+                || !com.whatsapp.call.CallSignal.identity(userId, username).equals(name)) return false;
+        callSocket = socket;
+        return true;
+    }
+
+    private synchronized void closeCalls() {
+        jsonMessagingProtocol = false;
+        if (callSocket != null) {
+            try {
+                callSocket.close();
+            } catch (IOException ignored) {}
+        }
+    }
 
     private String username;
     private int userId;
@@ -112,19 +134,20 @@ public class ClientHandler implements Runnable {
     public void run() {
         try (
                 BoundedSocketLineReader input =
-                        new BoundedSocketLineReader(clientSocket.getInputStream());
+                        new BoundedSocketLineReader(new java.io.BufferedInputStream(clientSocket.getInputStream()));
                 PrintWriter writer = new PrintWriter(
                         clientSocket.getOutputStream(), true, StandardCharsets.UTF_8)) {
             output = writer;
 
+            clientSocket.setSoTimeout(15000);
             String firstAuthenticationLine = input.readLine();
             String email;
             String password;
             boolean structuredAuthentication =
                     firstAuthenticationLine != null
                             && firstAuthenticationLine.trim().startsWith("{");
+            AuthenticationProtocol.Request authRequest = null;
             if (structuredAuthentication) {
-                AuthenticationProtocol.Request authRequest;
                 try {
                     authRequest = AuthenticationProtocol.decodeRequest(firstAuthenticationLine);
                 } catch (IOException e) {
@@ -147,7 +170,13 @@ public class ClientHandler implements Runnable {
                 return;
             }
 
-            utilisateur = utilisateurDAO.rechercherParEmail(email);
+            if (authRequest != null && authRequest.register()) {
+                if (!registerAccount(authRequest)) return;
+            } else {
+                utilisateur = email.contains("@")
+                        ? utilisateurDAO.rechercherParEmail(email.trim())
+                        : utilisateurDAO.rechercherParTelephone(email);
+            }
             if (utilisateur == null) {
                 sendAuthenticationFailure(
                         structuredAuthentication,
@@ -155,7 +184,8 @@ public class ClientHandler implements Runnable {
                         "Cet email n'est pas enregistré.");
                 return;
             }
-            if (!utilisateur.getMotdepasse().equals(password)) {
+            if ((authRequest == null || !authRequest.register())
+                    && !Passwords.matches(password, utilisateur.getMotdepasse())) {
                 sendAuthenticationFailure(
                         structuredAuthentication,
                         "INCORRECT_PASSWORD",
@@ -163,6 +193,7 @@ public class ClientHandler implements Runnable {
                 return;
             }
 
+            clientSocket.setSoTimeout(0);
             userId = utilisateur.getId();
             username = utilisateur.getNom();
             boolean added;
@@ -194,7 +225,8 @@ public class ClientHandler implements Runnable {
             registered = true;
             if (structuredAuthentication) {
                 sendMessage(AuthenticationProtocol.encodeSuccess(
-                        userId, username, utilisateur.getEmail()));
+                        userId, username, utilisateur.getEmail() == null ? utilisateur.getTelephone()
+                                : utilisateur.getEmail(), callToken));
             } else {
                 sendMessage("Bienvenue " + username + " !");
             }
@@ -245,6 +277,35 @@ public class ClientHandler implements Runnable {
             System.out.println("Erreur client : " + e.getMessage());
         } finally {
             disconnect();
+        }
+    }
+
+    private boolean registerAccount(AuthenticationProtocol.Request request) {
+        String email = request.email().strip().toLowerCase(java.util.Locale.ROOT);
+        String error = AuthenticationProtocol.validationError(
+                request.name(), email, request.phone(), request.password());
+        if (error != null) {
+            sendMessage(AuthenticationProtocol.encodeError("INVALID_ACCOUNT", error));
+            return false;
+        }
+        utilisateur = new Utilisateur(0, request.name().strip(), email, request.phone(),
+                request.password(), StatutUtilisateur.DECONNECTE);
+        try {
+            utilisateurDAO.ajouter(utilisateur);
+            utilisateur.setMotdepasse(null);
+            return true;
+        } catch (SQLException e) {
+            if (utilisateurDAO.rechercherParEmail(email) != null) {
+                sendMessage(AuthenticationProtocol.encodeError("DUPLICATE_EMAIL",
+                        "Cette adresse e-mail est déjà utilisée."));
+            } else if (utilisateurDAO.rechercherParTelephone(request.phone()) != null) {
+                sendMessage(AuthenticationProtocol.encodeError("DUPLICATE_PHONE",
+                        "Ce numéro est déjà utilisé."));
+            } else {
+                sendMessage(AuthenticationProtocol.encodeError("SERVER_ERROR",
+                        "Impossible de créer le compte."));
+            }
+            return false;
         }
     }
 
@@ -394,6 +455,20 @@ public class ClientHandler implements Runnable {
         }
     }
 
+    // Serialize the initial snapshot and later updates for this socket, so a
+    // concurrent change cannot be overwritten by an older snapshot.
+    synchronized void refreshAvatar(int ownerId, boolean subscribe) {
+        if (!jsonMessagingProtocol || (!subscribe && !watchedAvatars.contains(ownerId))) return;
+        try {
+            var visible = utilisateurDAO.visibleAvatar(userId, ownerId);
+            if (visible.isPresent()) watchedAvatars.add(ownerId);
+            else watchedAvatars.remove(ownerId);
+            sendMessage(DataProtocol.avatarEvent(ownerId, visible.filter(s -> !s.isEmpty()).orElse(null)));
+        } catch (SQLException e) {
+            System.err.println("Unable to load avatar for user " + ownerId);
+        }
+    }
+
     private void handleDataRequest(String command) {
         DataProtocol.Request request;
         try {
@@ -406,9 +481,36 @@ public class ClientHandler implements Runnable {
             return;
         }
 
-        if (request instanceof DataProtocol.ContactsRequest contactsRequest) {
+        if (request instanceof DataProtocol.WatchAvatar watch) {
+            refreshAvatar(watch.userId(), true);
+            return;
+        }
+
+        if (request instanceof DataProtocol.ProfileRequest profile) {
             try {
-                List<ContactInfo> contacts = utilisateurDAO.afficherContactsExcluant(userId);
+                // Only the authenticated socket determines the account.
+                if (profile.update()) utilisateurDAO.updatePhoto(userId, profile.photo());
+                sendMessage(DataProtocol.profileResponse(profile.requestId(), utilisateurDAO.profile(userId)));
+                if (profile.update()) clientManager.publishAvatar(userId);
+            } catch (SQLException e) {
+                sendMessage(DataProtocol.encodeError(profile.requestId(), "PROFILE_UNAVAILABLE",
+                        "Profile unavailable."));
+            }
+            return;
+        }
+
+        if (request instanceof DataProtocol.GroupChat chat) {
+            handleGroupChat(chat);
+            return;
+        }
+
+        if (request instanceof DataProtocol.ContactsRequest
+                || request instanceof DataProtocol.SavedContacts) {
+            var contactsRequest = request;
+            try {
+                List<ContactInfo> contacts = request instanceof DataProtocol.SavedContacts
+                        ? utilisateurDAO.afficherContacts(userId)
+                        : utilisateurDAO.afficherContactsExcluant(userId);
                 synchronized (this) {
                     if (!sendMessage(DataProtocol.encodeContactsBegin(
                             contactsRequest.requestId()))) {
@@ -510,13 +612,15 @@ public class ClientHandler implements Runnable {
                         "The selected user is already a contact."));
                 return;
             }
-            if (!utilisateurDAO.ajouterContact(userId, request.contactId())) {
+            if (!utilisateurDAO.addMutualContact(userId, request.contactId())) {
                 sendMessage(DataProtocol.encodeError(
                         request.requestId(),
                         "ALREADY_CONTACT",
                         "The selected user is already a contact."));
                 return;
             }
+            notifyUser(request.contactId(), DataProtocol.encodeAddContactOk("event",
+                    new ContactInfo(userId, username, true)));
             sendMessage(DataProtocol.encodeAddContactOk(
                     request.requestId(),
                     new ContactInfo(
@@ -538,8 +642,13 @@ public class ClientHandler implements Runnable {
             List<GroupInfo> groups = groupeDAO.afficherPourUtilisateur(userId).stream()
                     .map(this::withCurrentPresence)
                     .toList();
-            sendMessage(DataProtocol.encodeGroupsResponse(request.requestId(), groups));
-        } catch (SQLException e) {
+            // Keep each frame below the protocol limit even for large memberships.
+            if (groups.isEmpty()) sendMessage(DataProtocol.encodeGroupsResponse(request.requestId(), groups));
+            for (int i = 0; i < groups.size(); i++) {
+                if (!sendMessage(DataProtocol.encodeGroupsResponse(request.requestId(),
+                        List.of(groups.get(i)), i + 1 < groups.size()))) break;
+            }
+        } catch (SQLException | IllegalArgumentException e) {
             System.err.println("Could not load groups for user ID " + userId + ": "
                     + e.getMessage());
             sendMessage(DataProtocol.encodeError(
@@ -569,6 +678,8 @@ public class ClientHandler implements Runnable {
                 }
             }
             GroupInfo group = groupeDAO.creerGroupe(userId, request.name(), memberIds);
+            String event = DataProtocol.groupAdded(withCurrentPresence(group));
+            memberIds.forEach(id -> notifyUser(id, event));
             sendMessage(DataProtocol.encodeGroupCreated(
                     request.requestId(), withCurrentPresence(group)));
         } catch (SQLException e) {
@@ -578,6 +689,42 @@ public class ClientHandler implements Runnable {
                     request.requestId(),
                     "GROUP_CREATE_UNAVAILABLE",
                     "The group could not be created."));
+        }
+    }
+
+    private void notifyUser(int id, String event) {
+        ClientHandler peer = clientManager.getClient(id);
+        if (peer != null && peer.supportsJsonMessagingProtocol()) peer.sendMessage(event);
+    }
+
+    private void handleGroupChat(DataProtocol.GroupChat chat) {
+        try {
+            GroupInfo group = groupeDAO.rechercherInfos(chat.groupId());
+            if (group == null || group.members().stream().noneMatch(m -> m.id() == userId)) {
+                sendMessage(DataProtocol.encodeError(chat.requestId(), "NOT_GROUP_MEMBER",
+                        "Group unavailable."));
+                return;
+            }
+            if (chat.content() == null) {
+                var history = groupeDAO.history(group.id(), userId);
+                // Four 4096-character messages fit even with six-byte JSON escapes.
+                for (int start = 0; start <= history.size(); start += 4) {
+                    int end = Math.min(start + 4, history.size());
+                    boolean more = end < history.size();
+                    if (!sendMessage(DataProtocol.groupMessages(chat.requestId(),
+                            history.subList(start, end), more)) || !more) break;
+                }
+                return;
+            }
+            var messages = List.of(groupeDAO.send(group.id(), userId, username, chat.content()));
+            sendMessage(DataProtocol.groupMessages(chat.requestId(), messages));
+            String event = DataProtocol.groupMessages("event", messages);
+            for (ContactInfo member : group.members()) {
+                if (member.id() != userId) notifyUser(member.id(), event);
+            }
+        } catch (SQLException e) {
+            sendMessage(DataProtocol.encodeError(chat.requestId(), "GROUP_CHAT_UNAVAILABLE",
+                    "Group chat unavailable."));
         }
     }
 
@@ -797,6 +944,7 @@ public class ClientHandler implements Runnable {
     }
 
     private void disconnect() {
+        closeCalls();
         boolean wasRegistered = registered;
         registered = false;
         if (wasRegistered) {

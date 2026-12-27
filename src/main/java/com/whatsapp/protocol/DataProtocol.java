@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.whatsapp.model.ChatMessageInfo;
 import com.whatsapp.model.ContactInfo;
+import com.whatsapp.model.UserProfile;
 import com.whatsapp.model.GroupInfo;
 import com.whatsapp.model.MessageDeliveryStatus;
 
@@ -53,6 +54,53 @@ public final class DataProtocol {
         return write(frame);
     }
 
+    public static String watchAvatar(int userId) {
+        requirePositive(userId, "user ID");
+        return write(baseRequest("AVATAR_WATCH", "event").put("userId", userId));
+    }
+
+    public static String avatarEvent(int userId, String photo) {
+        return write(baseResponse("AVATAR", "event").put("userId", userId).put("photo", photo));
+    }
+
+    public static String profileRequest(String id) {
+        return write(baseRequest("PROFILE_GET", id));
+    }
+
+    public static String photoRequest(String id, String photo) {
+        if (photo == null) return write(baseRequest("PHOTO_REMOVE", id));
+        if (!UserProfile.validPhoto(photo)) throw new IllegalArgumentException("Invalid photo");
+        return write(baseRequest("PHOTO_SET", id).put("photo", photo));
+    }
+
+    public static String profileResponse(String id, UserProfile profile) {
+        return write(baseResponse("PROFILE", id).set("profile", JSON.valueToTree(profile)));
+    }
+
+    public static String encodeSavedContacts(String id) {
+        return write(baseRequest("SAVED_CONTACTS", id));
+    }
+
+    public static String groupChat(String id, int groupId, String text) {
+        var frame = baseRequest(text == null ? "GROUP_HISTORY" : "GROUP_SEND", id);
+        frame.put("groupId", groupId);
+        if (text != null) frame.put("content", text);
+        return write(frame);
+    }
+
+    public static String groupMessages(String id, List<GroupMessage> messages) {
+        return groupMessages(id, messages, false);
+    }
+
+    public static String groupMessages(String id, List<GroupMessage> messages, boolean more) {
+        return write(baseResponse("GROUP_MESSAGES", id).put("more", more)
+                .set("messages", JSON.valueToTree(messages)));
+    }
+
+    public static String groupAdded(GroupInfo group) {
+        return write(baseResponse("GROUP_ADDED", "event").set("group", encodeGroupNode(group)));
+    }
+
     public static String encodeGroupsRequest(String requestId) {
         return write(baseRequest("GROUPS_REQUEST", requestId));
     }
@@ -84,6 +132,22 @@ public final class DataProtocol {
                     throw new IOException("History limit is outside the supported range.");
                 }
                 yield new HistoryRequest(requestId, contactId, limit);
+            }
+            case "AVATAR_WATCH" -> new WatchAvatar(requestId, requiredPositiveInt(frame, "userId"));
+            case "PROFILE_GET" -> new ProfileRequest(requestId, false, null);
+            case "PHOTO_REMOVE" -> new ProfileRequest(requestId, true, null);
+            case "PHOTO_SET" -> {
+                String photo = requiredText(frame, "photo");
+                if (!UserProfile.validPhoto(photo)) throw new IOException("Invalid photo");
+                yield new ProfileRequest(requestId, true, photo);
+            }
+            case "SAVED_CONTACTS" -> new SavedContacts(requestId);
+            case "GROUP_SEND", "GROUP_HISTORY" -> {
+                String text = type.equals("GROUP_SEND") ? requiredText(frame, "content") : null;
+                if (text != null && (text.isBlank() || text.length() > 4096)) {
+                    throw new IOException("Invalid group message.");
+                }
+                yield new GroupChat(requestId, requiredPositiveInt(frame, "groupId"), text);
             }
             case "GROUPS_REQUEST" -> new GroupsRequest(requestId);
             case "GROUP_CREATE_REQUEST" -> {
@@ -165,7 +229,12 @@ public final class DataProtocol {
     }
 
     public static String encodeGroupsResponse(String requestId, List<GroupInfo> groups) {
+        return encodeGroupsResponse(requestId, groups, false);
+    }
+
+    public static String encodeGroupsResponse(String requestId, List<GroupInfo> groups, boolean more) {
         ObjectNode frame = baseResponse("GROUPS_RESPONSE", requestId);
+        if (more) frame.put("more", true);
         frame.set("groups", JSON.valueToTree(groups.stream()
                 .map(DataProtocol::encodeGroupNode)
                 .toList()));
@@ -213,8 +282,24 @@ public final class DataProtocol {
                     decodeHistoryMessage(frame));
             case "HISTORY_END" -> new HistoryEnd(
                     requestId, requiredPositiveInt(frame, "contactId"));
+            case "AVATAR" -> {
+                String photo = frame.hasNonNull("photo") ? requiredText(frame, "photo") : null;
+                if (photo != null && !UserProfile.validPhoto(photo)) throw new IOException("Invalid avatar");
+                yield new AvatarEvent(requestId, requiredPositiveInt(frame, "userId"), photo);
+            }
+            case "PROFILE" -> {
+                UserProfile profile = JSON.treeToValue(frame.path("profile"), UserProfile.class);
+                if (profile == null || profile.id() <= 0 || profile.name() == null
+                        || (profile.photo() != null && !UserProfile.validPhoto(profile.photo()))) {
+                    throw new IOException("Invalid profile");
+                }
+                yield new ProfileResponse(requestId, profile);
+            }
+            case "GROUP_ADDED" -> new GroupAdded(requestId, decodeGroup(frame.get("group")));
+            case "GROUP_MESSAGES" -> new GroupMessages(requestId, List.of(
+                    JSON.treeToValue(frame.get("messages"), GroupMessage[].class)), frame.path("more").asBoolean());
             case "GROUPS_RESPONSE" -> new GroupsResponse(
-                    requestId, decodeGroups(frame));
+                    requestId, decodeGroups(frame), frame.path("more").asBoolean());
             case "GROUP_CREATE_OK" -> new GroupCreated(
                     requestId, decodeGroup(frame.get("group")));
             case "DATA_ERROR" -> {
@@ -453,9 +538,20 @@ public final class DataProtocol {
     }
 
     public sealed interface Request permits ContactsRequest, AddContactRequest, HistoryRequest,
-            GroupsRequest, GroupCreateRequest {
+            GroupsRequest, GroupCreateRequest, SavedContacts, GroupChat, ProfileRequest, WatchAvatar {
         String requestId();
     }
+
+    public record WatchAvatar(String requestId, int userId) implements Request {}
+    public record AvatarEvent(String requestId, int userId, String photo) implements Response {}
+
+    public record ProfileRequest(String requestId, boolean update, String photo) implements Request {}
+    public record ProfileResponse(String requestId, UserProfile profile) implements Response {}
+
+    public record SavedContacts(String requestId) implements Request {}
+    public record GroupChat(String requestId, int groupId, String content) implements Request {}
+    public record GroupMessage(int groupId, int id, int senderId, String sender,
+                               String content, String sentAt) {}
 
     public record ContactsRequest(String requestId) implements Request {
     }
@@ -480,7 +576,7 @@ public final class DataProtocol {
 
     public sealed interface Response permits ContactsBegin, ContactItemResponse, ContactsEnd,
             AddContactOk, HistoryBegin, HistoryItemResponse, HistoryEnd,
-            GroupsResponse, GroupCreated, ErrorResponse {
+            GroupsResponse, GroupCreated, GroupAdded, GroupMessages, ProfileResponse, AvatarEvent, ErrorResponse {
         String requestId();
     }
 
@@ -508,7 +604,10 @@ public final class DataProtocol {
     public record HistoryEnd(String requestId, int contactId) implements Response {
     }
 
-    public record GroupsResponse(String requestId, List<GroupInfo> groups) implements Response {
+    public record GroupAdded(String requestId, GroupInfo group) implements Response {}
+    public record GroupMessages(String requestId, List<GroupMessage> messages, boolean more) implements Response {}
+
+    public record GroupsResponse(String requestId, List<GroupInfo> groups, boolean more) implements Response {
         public GroupsResponse {
             groups = List.copyOf(groups);
         }

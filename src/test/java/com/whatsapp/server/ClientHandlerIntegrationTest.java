@@ -1,5 +1,8 @@
 package com.whatsapp.server;
 
+import com.whatsapp.call.CallServer;
+import com.whatsapp.call.CallSignal;
+import com.whatsapp.media.MediaPacket;
 import com.whatsapp.DAO.CreationTables;
 import com.whatsapp.DAO.DatabaseConnection;
 import com.whatsapp.DAO.MessageDAOImpl;
@@ -780,6 +783,286 @@ class ClientHandlerIntegrationTest {
             }
             return removed;
         }
+    }
+
+    @Test
+    void callRegistrationUsesActiveSessionAndDistinctIdsForIdenticalNames() throws Exception {
+        var a = login(alice);
+        var b = login(bob);
+        var other = client();
+        assertEquals(ChatBackend.LoginStatus.SUCCESS,
+                other.register("Bob", "other@example.test", "", "another secret").status());
+        a.addContact(bob.getId()).toCompletableFuture().get();
+        int groupId = a.createGroup("Team", List.of(bob.getId())).toCompletableFuture().get().id();
+        var calls = new CallServer(0, 30000, clientManager);
+        calls.start();
+        try (var forged = new CallSocket(calls, b, other.callToken());
+             var caller = new CallSocket(calls, a, a.callToken());
+             var invited = new CallSocket(calls, b, b.callToken());
+             var outsider = new CallSocket(calls, other, other.callToken())) {
+            assertEquals("ERROR|INVALID_SESSION", forged.receive());
+            for (var user : List.of(caller, invited, outsider)) {
+                assertTrue(user.receive().startsWith("REGISTERED|"));
+            }
+            outsider.signal("GROUP_CALL_START|" + groupId + "|VIDEO");
+            assertEquals("CALL_FAILED|NOT_GROUP_MEMBER", outsider.receive());
+            caller.signal("GROUP_CALL_START|" + groupId + "|VIDEO");
+            assertTrue(caller.receive().startsWith("MEETING_JOINED|"));
+            String invite = invited.receive();
+            assertTrue(invite.startsWith("GROUP_CALL_INVITE|"));
+            String room = CallSignal.parse(invite)[1];
+            outsider.signal("MEETING_JOIN|" + room);
+            assertEquals("ERROR|NOT_GROUP_MEMBER", outsider.receive());
+            invited.signal("MEETING_JOIN|" + room);
+            assertTrue(invited.receive().startsWith("MEETING_JOINED|"));
+            assertTrue(caller.receive().startsWith("PARTICIPANT_JOINED|"));
+            for (byte type : new byte[]{MediaPacket.TYPE_AUDIO, MediaPacket.TYPE_VIDEO}) {
+                var data = new byte[]{12, 45, 56};
+                new MediaPacket(type, "", data).writeTo(caller.output);
+                var packet = MediaPacket.readFrom(invited.input);
+                assertEquals(type, packet.getType());
+                assertEquals(CallSignal.identity(alice.getId(), "Alice"), packet.getSender());
+                org.junit.jupiter.api.Assertions.assertArrayEquals(data, packet.getData());
+            }
+            String oldToken = b.callToken();
+            b.close();
+            assertTrue(waitForDisconnect(bob.getId()));
+            assertEquals(-1, invited.input.read());
+            var replacement = login(bob);
+            try (var stale = new CallSocket(calls, replacement, oldToken)) {
+                assertEquals("ERROR|INVALID_SESSION", stale.receive());
+            }
+        } finally {
+            calls.stop();
+        }
+    }
+
+    private static class CallSocket extends Socket {
+        final java.io.DataInputStream input;
+        final java.io.DataOutputStream output;
+
+        CallSocket(CallServer server, SocketChatBackend client, String token) throws IOException {
+            super("localhost", server.getPort());
+            setSoTimeout(3000);
+            input = new java.io.DataInputStream(getInputStream());
+            output = new java.io.DataOutputStream(getOutputStream());
+            var user = client.getAuthenticatedUser();
+            signal("REGISTER|" + CallSignal.identity(user.id(), user.name()) + "|" + token);
+        }
+
+        void signal(String command) throws IOException {
+            MediaPacket.signal(command).writeTo(output);
+        }
+
+        String receive() throws IOException {
+            return MediaPacket.readFrom(input).getText();
+        }
+    }
+
+    @Test
+    void sharedAvatarsFollowContactsGroupsAndActiveSessions() throws Exception {
+        var a = login(alice);
+        var b = login(bob);
+        var c = register("Carol", "");
+        var outsider = register("Other", "");
+        int owner = bob.getId();
+        String first = com.whatsapp.model.UserProfile.PREFIX + "A".repeat(102400);
+        String second = com.whatsapp.model.UserProfile.PREFIX + "B".repeat(102400);
+        b.updatePhoto(first).toCompletableFuture().get();
+        a.addContact(owner).toCompletableFuture().get();
+        a.addContact(c.getAuthenticatedUser().id()).toCompletableFuture().get();
+        a.createGroup("Team", List.of(owner, c.getAuthenticatedUser().id()))
+                .toCompletableFuture().get();
+        assertTrue(c.savedContacts().stream().noneMatch(person -> person.userId() == owner));
+        var contact = watch(a, owner);
+        var member = watch(c, owner);
+        var denied = watch(outsider, owner);
+        assertEquals(first, contact.poll(3, TimeUnit.SECONDS));
+        assertEquals(first, member.poll(3, TimeUnit.SECONDS));
+        assertEquals("initial", denied.poll(3, TimeUnit.SECONDS));
+        b.updatePhoto(second).toCompletableFuture().get();
+        assertEquals(second, contact.poll(3, TimeUnit.SECONDS));
+        assertEquals(second, member.poll(3, TimeUnit.SECONDS));
+        a.close();
+        assertTrue(waitForDisconnect(alice.getId()));
+        var reconnected = watch(login(alice), owner);
+        assertEquals(second, reconnected.poll(3, TimeUnit.SECONDS));
+        b.updatePhoto(null).toCompletableFuture().get();
+        assertEquals("initial", reconnected.poll(3, TimeUnit.SECONDS));
+        assertEquals("initial", member.poll(3, TimeUnit.SECONDS));
+        assertNull(denied.poll(200, TimeUnit.MILLISECONDS));
+        assertNull(contact.poll());
+    }
+
+    private static BlockingQueue<String> watch(SocketChatBackend client, int owner) {
+        var events = new LinkedBlockingQueue<String>();
+        client.onAvatarChanged((id, photo) -> {
+            if (id == owner) events.add(photo == null ? "initial" : photo);
+        });
+        client.watchAvatar(owner);
+        return events;
+    }
+
+    @Test
+    void profileDetailsArePrivateAndPhotoPersistsAcrossSessions() throws Exception {
+        var a = login(alice);
+        var b = login(bob);
+        var initial = a.getProfile().toCompletableFuture().get();
+        assertEquals(alice.getEmail(), initial.email());
+        assertEquals(alice.getNom(), initial.name());
+        assertNull(initial.photo());
+        int size = com.whatsapp.model.UserProfile.SIZE;
+        byte[] rgb = new byte[size * size * 3];
+        String photo = com.whatsapp.model.UserProfile.PREFIX
+                + java.util.Base64.getEncoder().encodeToString(rgb);
+        assertEquals(photo, a.updatePhoto(photo).toCompletableFuture().get().photo());
+        assertNull(b.getProfile().toCompletableFuture().get().photo());
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> b.updatePhoto("file:///bad/path").toCompletableFuture().get());
+        assertThrows(IOException.class, () -> DataProtocol.decodeRequest(
+                "{\"type\":\"PHOTO_SET\",\"requestId\":\"bad\",\"photo\":\"invalid\"}"));
+        a.close();
+        assertTrue(waitForDisconnect(alice.getId()));
+        var again = login(alice);
+        assertEquals(photo, again.getProfile().toCompletableFuture().get().photo());
+        rgb[0] = 42;
+        String replacement = com.whatsapp.model.UserProfile.PREFIX
+                + java.util.Base64.getEncoder().encodeToString(rgb);
+        assertEquals(replacement, again.updatePhoto(replacement).toCompletableFuture().get().photo());
+        assertEquals(initial, again.updatePhoto(null).toCompletableFuture().get());
+        assertEquals(initial, again.getProfile().toCompletableFuture().get());
+    }
+
+    private SocketChatBackend client() {
+        SocketChatBackend client = new SocketChatBackend("localhost", port);
+        backends.add(client);
+        return client;
+    }
+
+    private SocketChatBackend register(String name, String phone) throws IOException {
+        var client = client();
+        assertEquals(ChatBackend.LoginStatus.SUCCESS,
+                client.register(name, name + "@example.test", phone, "independent secret").status());
+        return client;
+    }
+
+    @Test
+    void registrationHashesPasswordsAndDoesNotCreateAccountsOnLogin() throws Exception {
+        var attempt = client();
+        assertFalse(attempt.login("missing@example.test", "independent secret"));
+        var dao = new UtilisateurDAOImpl();
+        assertNull(dao.rechercherParEmail("missing@example.test"));
+        assertEquals(ChatBackend.LoginStatus.INVALID_CREDENTIALS,
+                attempt.register("", "bad", "abc", "short").status());
+        try (var raw = new Socket("localhost", port);
+             var writer = new java.io.PrintWriter(raw.getOutputStream(), true);
+             var reader = new java.io.BufferedReader(new java.io.InputStreamReader(raw.getInputStream()))) {
+            writer.println(AuthenticationProtocol.encodeRegistration("Test", "bad", "abc", "short"));
+            assertTrue(reader.readLine().contains("INVALID_ACCOUNT"));
+        }
+        var carol = register("Carol", "+33 612345678");
+        var dave = register("Dave", "");
+        var c = dao.rechercherParEmail("carol@example.test");
+        var d = dao.rechercherParEmail("dave@example.test");
+        assertTrue(c.getMotdepasse().startsWith("pbkdf2-sha256$"));
+        assertFalse(c.getMotdepasse().contains("independent secret"));
+        assertFalse(c.getMotdepasse().equals(d.getMotdepasse()));
+        assertTrue(attempt.register("X", "CAROL@example.test", "", "another secret")
+                .message().contains("e-mail"));
+        assertTrue(attempt.register("Y", "y@example.test", "0033612345678", "another secret")
+                .message().contains("numéro"));
+        assertTrue(attempt.register("Y", "y@example.test", "33612345678", "another secret")
+                .message().contains("numéro"));
+        assertNull(dao.rechercherParEmail("y@example.test"));
+        carol.close();
+        dave.close();
+        assertTrue(waitForDisconnect(c.getId()));
+        assertTrue(waitForDisconnect(d.getId()));
+        assertFalse(attempt.login(c.getEmail(), c.getMotdepasse()));
+        assertFalse(attempt.login(c.getEmail(), "wrong password"));
+        assertTrue(attempt.login("+33612345678", "independent secret"));
+        assertEquals(c.getId(), attempt.getAuthenticatedUser().id());
+        var second = client();
+        assertTrue(second.login("DAVE@example.test", "independent secret"));
+        assertEquals(d.getId(), second.getAuthenticatedUser().id());
+    }
+
+    @Test
+    void startupUpgradesLegacyPasswordsExactlyOnce() throws Exception {
+        try (var db = DatabaseConnection.seConnecter(); var sql = db.createStatement()) {
+            sql.executeUpdate("INSERT INTO utilisateur(nom,email,motdepasse,statut) "
+                    + "VALUES ('Legacy','old@example.test','old password','DECONNECTE')");
+        }
+        CreationTables.creerTablesOuLever();
+        var dao = new UtilisateurDAOImpl();
+        String hash = dao.rechercherParEmail("old@example.test").getMotdepasse();
+        assertTrue(hash.startsWith("pbkdf2-sha256$"));
+        CreationTables.creerTablesOuLever();
+        assertEquals(hash, dao.rechercherParEmail("old@example.test").getMotdepasse());
+        assertTrue(client().login("old@example.test", "old password"));
+    }
+
+    @Test
+    void fourMembersReceiveLiveGroupsAndMessagesWhileOutsiderIsExcluded() throws Exception {
+        var a = login(alice);
+        var b = login(bob);
+        var c = register("Carol", "");
+        var d = register("Dave", "");
+        var outsider = register("Other", "");
+        assertTrue(a.savedContacts().isEmpty());
+        assertEquals(4, a.getContacts().size());
+        var updates = new LinkedBlockingQueue<ContactItem>();
+        b.onContactAdded(updates::add);
+        List<Integer> ids = new ArrayList<>();
+        var events = new LinkedBlockingQueue<GroupInfo>();
+        var messages = new LinkedBlockingQueue<ChatMessage>();
+        for (var peer : List.of(b, c, d)) {
+            int id = peer.getAuthenticatedUser().id();
+            ids.add(id);
+            assertEquals(id, a.addContact(id).toCompletableFuture().get().userId());
+            peer.onGroupAdded(events::add);
+            peer.setOnMessageReceived(messages::add);
+        }
+        assertEquals(alice.getId(), updates.poll(2, TimeUnit.SECONDS).userId());
+        assertEquals(3, a.savedContacts().size());
+        assertEquals(1, b.savedContacts().size());
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> a.addContact(bob.getId()).toCompletableFuture().get());
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> a.addContact(999999).toCompletableFuture().get());
+        for (var invalid : List.of(List.of(bob.getId(), bob.getId()), List.of(999999),
+                List.of(alice.getId()), List.of(outsider.getAuthenticatedUser().id()))) {
+            assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> a.createGroup("Invalid", invalid).toCompletableFuture().get());
+        }
+        assertTrue(a.getGroups().toCompletableFuture().get().isEmpty());
+        var group = a.createGroup("Team", ids).toCompletableFuture().get();
+        assertEquals(4, group.members().size());
+        for (int i = 0; i < 3; i++) assertEquals(group, events.poll(2, TimeUnit.SECONDS));
+        assertTrue(outsider.getGroups().toCompletableFuture().get().isEmpty());
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> outsider.groupChat(group.id(), "no").toCompletableFuture().get());
+        a.groupChat(group.id(), "hello team").toCompletableFuture().get();
+        for (int i = 0; i < 3; i++) {
+            assertEquals("Alice · hello team", messages.poll(2, TimeUnit.SECONDS).text());
+        }
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> outsider.groupChat(group.id(), null).toCompletableFuture().get());
+        b.close();
+        assertTrue(waitForDisconnect(bob.getId()));
+        for (int i = 0; i < 6; i++) {
+            c.groupChat(group.id(), "x".repeat(4096)).toCompletableFuture().get();
+        }
+        var again = login(bob);
+        assertEquals(alice.getId(), again.savedContacts().getFirst().userId());
+        assertEquals(4, again.getGroups().toCompletableFuture().get().getFirst().members().size());
+        a.createGroup("Second", ids).toCompletableFuture().get();
+        assertEquals(2, again.getGroups().toCompletableFuture().get().size());
+        assertEquals(7, again.groupChat(group.id(), null).toCompletableFuture().get().size());
+        var privateMessages = new LinkedBlockingQueue<ChatMessage>();
+        a.setOnMessageReceived(privateMessages::add);
+        again.sendMessage(again.savedContacts().getFirst(), "private").toCompletableFuture().get();
+        assertEquals("private", privateMessages.poll(2, TimeUnit.SECONDS).text());
     }
 
     private SocketChatBackend login(Utilisateur user) throws Exception {

@@ -12,7 +12,7 @@ import javafx.stage.Stage;
 
 /**
  * UI entry point (login -> main window) using server authentication and messaging.
- * The team entry point stays com.whatsapp.App (do not edit it).
+ * Launched by UiLauncher.
  */
 public class UiApp extends Application {
 
@@ -21,7 +21,6 @@ public class UiApp extends Application {
 
     @Override
     public void start(Stage stage) {
-        backend = new SocketChatBackend();
         showLogin(stage);
         stage.show();
     }
@@ -31,8 +30,16 @@ public class UiApp extends Application {
             mainView.dispose();
             mainView = null;
         }
+        if (backend != null) {
+            try {
+                backend.close();
+            } catch (IOException e) {
+                System.err.println("Session close failed: " + e.getMessage());
+            }
+        }
+        backend = new SocketChatBackend();
         LoginView login = new LoginView(backend, () -> showMain(stage));
-        Scene scene = new Scene(login.getRoot(), 420, 480);
+        Scene scene = new Scene(login.getRoot(), 460, 620);
         Styles.apply(scene);
         stage.setTitle("WhatsApp - Connexion");
         stage.setScene(scene);

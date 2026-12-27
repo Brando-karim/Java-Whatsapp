@@ -50,14 +50,20 @@ public class CallManager {
     // ---------- Connexion ----------
 
     public void connect(String host, int port) throws IOException {
-        socket = new Socket(host, port);
+        connect(host, port, null);
+    }
+
+    public void connect(String host, int port, String token) throws IOException {
+        socket = new Socket();
+        socket.connect(new java.net.InetSocketAddress(host, port), 5000);
         in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
         out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
         connected = true;
         Thread reader = new Thread(this::readLoop, "call-reader");
         reader.setDaemon(true);
         reader.start();
-        sendSignal(CallSignal.build(CallSignal.REGISTER, username));
+        sendSignal(token == null ? CallSignal.build(CallSignal.REGISTER, username)
+                : CallSignal.build(CallSignal.REGISTER, username, token));
     }
 
     public void disconnect() {

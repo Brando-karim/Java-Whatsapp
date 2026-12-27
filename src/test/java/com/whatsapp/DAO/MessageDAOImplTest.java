@@ -115,6 +115,30 @@ class MessageDAOImplTest {
     }
 
     @Test
+    void concurrentSendersAndRetriesShareOneConversation() throws Exception {
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(8)) {
+            var results = new java.util.ArrayList<java.util.concurrent.Future<ChatMessageInfo>>();
+            for (int i = 0; i < 8; i++) {
+                int operation = i % 4;
+                results.add(pool.submit(() -> {
+                    start.await();
+                    boolean forward = operation % 2 == 0;
+                    return new MessageDAOImpl().enregistrerMessagePrive(
+                            forward ? alice.getId() : bob.getId(),
+                            forward ? bob.getId() : alice.getId(),
+                            "concurrent-" + operation, "message " + operation);
+                }));
+            }
+            start.countDown();
+            for (var result : results) result.get(10, TimeUnit.SECONDS);
+        }
+        assertEquals(1, tableCount("conversation"));
+        assertEquals(1, tableCount("private_conversation_pair"));
+        assertEquals(4, tableCount("message"));
+    }
+
+    @Test
     void simultaneousFirstMessagesReuseOnePrivateConversation() throws Exception {
         ExecutorService workers = Executors.newFixedThreadPool(2);
         CountDownLatch ready = new CountDownLatch(2);
