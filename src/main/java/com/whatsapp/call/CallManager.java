@@ -17,7 +17,7 @@ import java.util.Base64;
 
 /**
  * Cote CLIENT : connexion au CallServer, gestion des appels et des reunions.
- * Les evenements sont envoyes a un CallListener (thread reseau).
+ * Les evenements reseau et les changements locaux sont envoyes au CallListener.
  */
 public class CallManager {
     private final String username;
@@ -159,11 +159,15 @@ public class CallManager {
 
     /** Termine l'appel en cours (ou annule un appel qui sonne encore). */
     public void endCall() {
-        if (currentCall != null) {
-            sendSignal(CallSignal.build(CallSignal.CALL_END));
+        Call call = currentCall;
+        if (call == null) {
+            return;
         }
         currentCall = null;
+        sendSignal(CallSignal.build(CallSignal.CALL_END));
         stopMedia();
+        // Le serveur ne signale la fin de l'appel qu'a l'autre participant.
+        listener.onCallEnded(call.getOther(username));
     }
 
     // ---------- Reunions ----------

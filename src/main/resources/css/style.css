@@ -608,3 +608,18 @@
 .call-controls .end-call:hover, .dialog-pane .end-call:hover {
     -fx-background-color: derive(-busy, -18%);
 }
+
+.voice-button {
+    -fx-background-color: -action;
+    -fx-background-radius: 18;
+    -fx-min-width: 36;
+    -fx-min-height: 36;
+    -fx-padding: 0;
+    -fx-cursor: hand;
+}
+
+.voice-button .line-icon { -fx-stroke: white; }
+.voice-button:hover { -fx-background-color: -deep-blue; }
+.voice-button:focused { -fx-border-color: -deep-blue; -fx-border-radius: 18; }
+.progress-bar > .track { -fx-background-color: -edge; -fx-background-radius: 6; }
+.progress-bar > .bar { -fx-background-color: -blue; -fx-background-radius: 6; -fx-padding: 3; }

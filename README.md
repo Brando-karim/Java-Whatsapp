@@ -5,6 +5,20 @@ The desktop client uses a blue Messenger-inspired theme. Its logo appears only
 on the sign-in and registration screens. The repository name, Java packages,
 Maven artifact and configuration keys retain their original technical names.
 
+## Voice messages
+
+In a private chat or group, click the microphone to start recording.
+Choose **Arrêter** or wait for the 12-second limit. Use Play to preview,
+**Envoyer** to send or **Annuler** to discard. Recording never sends automatically.
+A text draft stays in the composer. Click Play in a message to listen.
+
+Update and restart the server and all clients together before testing.
+Older clients can display encoded audio as text and older servers reject
+long group notes. Voice notes use Java Sound and the existing message history,
+with the same access controls and transport limitations as text. Audio is
+compressed to 8 kHz mono ADPCM to fit the 64 KiB private message limit.
+No extra port or database migration is needed.
+
 ## Desktop accounts and groups
 
 Use JDK 21 and Maven. Start one server with `scripts\start-server.cmd` and

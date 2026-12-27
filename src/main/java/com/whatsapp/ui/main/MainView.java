@@ -9,6 +9,7 @@ import com.whatsapp.call.CallType;
 import com.whatsapp.call.CallSignal;
 import com.whatsapp.network.NetworkConfig;
 import com.whatsapp.ui.chat.MessageBubble;
+import com.whatsapp.ui.chat.VoiceControls;
 import com.whatsapp.ui.call.CallController;
 import com.whatsapp.ui.contact.AddContactDialog;
 import com.whatsapp.ui.core.ChatBackend;
@@ -52,6 +53,7 @@ import java.util.Set;
 public class MainView {
 
     private final BorderPane root = new BorderPane();
+    private final VoiceControls voice = new VoiceControls();
     private final ChatBackend backend;
     private final VBox messagesBox = new VBox(6);
     private final StackPane chatAvatar = new StackPane();
@@ -120,6 +122,7 @@ public class MainView {
             if (disposed) {
                 return;
             }
+            voice.close();
             chat.setVisible(true);
             input.setDisable(true);
             sendButton.setDisable(true);
@@ -142,6 +145,7 @@ public class MainView {
             return;
         }
         disposed = true;
+        voice.close();
         avatars.dispose();
         callController.disconnect();
         backend.onContactAdded(null);
@@ -473,7 +477,21 @@ public class MainView {
         sendButton.setDisable(true);
         sendButton.setOnAction(e -> send());
         HBox.setHgrow(input, Priority.ALWAYS);
-        HBox bar = new HBox(10, input, sendButton);
+        Button mic = new Button("Message vocal");
+        Icons.decorate(mic, "M8 5a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0Z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4 M8 22h8",
+                "Enregistrer un message vocal");
+        mic.getStyleClass().add("header-button");
+        mic.disableProperty().bind(input.disabledProperty());
+        mic.setOnAction(e -> {
+            ContactItem contact = selected;
+            GroupInfo group = selectedGroup;
+            voice.record(root.getScene().getWindow(), chatTitle.getText()).ifPresent(note -> {
+                if (!disposed && !input.isDisabled() && (group != null
+                        ? selectedGroup != null && group.id() == selectedGroup.id()
+                        : contact != null && sameContact(contact))) send(note, true);
+            });
+        });
+        HBox bar = new HBox(10, input, mic, sendButton);
         bar.getStyleClass().add("composer-bar");
 
         chat.setVisible(false);
@@ -496,6 +514,7 @@ public class MainView {
     }
 
     private void openConversation(ContactItem contact) {
+        voice.close();
         chat.setVisible(true);
         chatAvatar.getChildren().setAll(avatars.user(contact.userId(), contact.name(), 42));
         selected = contact;
@@ -574,6 +593,7 @@ public class MainView {
 
     private void openGroupConversation(GroupInfo group) {
         if (selectedGroup != null && selectedGroup.id() == group.id()) return;
+        voice.close();
         input.clear();
         chat.setVisible(true);
         contactFeedbackLabel.setVisible(false);
@@ -686,7 +706,10 @@ public class MainView {
     }
 
     private void send() {
-        String text = input.getText().trim();
+        send(input.getText().trim(), false);
+    }
+
+    private void send(String text, boolean voiceNote) {
         ContactItem contact = selected;
         if (selectedGroup != null && !text.isEmpty()) {
             int id = selectedGroup.id();
@@ -696,9 +719,11 @@ public class MainView {
                 if (disposed || selectedGroup == null || selectedGroup.id() != id) return;
                 if (failure == null) {
                     ack.forEach(this::addMessage);
-                    input.clear();
+                    if (!voiceNote) input.clear();
                 } else {
-                    messagesBox.getChildren().add(new Label("Envoi impossible (4 096 caractères maximum)."));
+                    messagesBox.getChildren().add(new Label(voiceNote
+                            ? "Impossible d’envoyer le message vocal."
+                            : "Envoi impossible (4 096 caractères maximum)."));
                 }
                 input.setDisable(false);
                 sendButton.setDisable(false);
@@ -719,7 +744,7 @@ public class MainView {
                                     new Label("Le message n'a pas pu être envoyé."));
                         } else {
                             addMessage(message);
-                            input.clear();
+                            if (!voiceNote) input.clear();
                         }
                         input.setDisable(false);
                         sendButton.setDisable(false);
@@ -757,7 +782,7 @@ public class MainView {
             messagesBox.getChildren().remove(emptyHistoryLabel);
             emptyHistoryLabel = null;
         }
-        HBox row = MessageBubble.create(message);
+        HBox row = MessageBubble.create(message, voice);
         if (!message.mine() && selectedGroup != null) {
             selectedGroup.members().stream().filter(member -> member.id() == message.senderId())
                     .findFirst().ifPresent(member -> {

@@ -81,6 +81,11 @@ public final class DataProtocol {
         return write(baseRequest("SAVED_CONTACTS", id));
     }
 
+    public static boolean validGroupContent(String text) {
+        return text != null && ((text.length() <= 4096 && !text.isBlank())
+                || com.whatsapp.media.VoiceNote.valid(text));
+    }
+
     public static String groupChat(String id, int groupId, String text) {
         var frame = baseRequest(text == null ? "GROUP_HISTORY" : "GROUP_SEND", id);
         frame.put("groupId", groupId);
@@ -144,7 +149,7 @@ public final class DataProtocol {
             case "SAVED_CONTACTS" -> new SavedContacts(requestId);
             case "GROUP_SEND", "GROUP_HISTORY" -> {
                 String text = type.equals("GROUP_SEND") ? requiredText(frame, "content") : null;
-                if (text != null && (text.isBlank() || text.length() > 4096)) {
+                if (text != null && !validGroupContent(text)) {
                     throw new IOException("Invalid group message.");
                 }
                 yield new GroupChat(requestId, requiredPositiveInt(frame, "groupId"), text);

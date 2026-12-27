@@ -1003,6 +1003,29 @@ class ClientHandlerIntegrationTest {
     }
 
     @Test
+    void fullLengthVoiceNotesArriveLiveAndInPrivateAndGroupHistory() throws Exception {
+        var a = login(alice);
+        var b = login(bob);
+        var contact = a.addContact(bob.getId()).toCompletableFuture().get();
+        var group = a.createGroup("Voice", List.of(bob.getId())).toCompletableFuture().get();
+        var received = new LinkedBlockingQueue<ChatMessage>();
+        b.setOnMessageReceived(received::add);
+        var note = com.whatsapp.media.VoiceNote.encode(new short[96000]);
+        assertEquals(note, a.sendMessage(contact, note).toCompletableFuture().get().text());
+        assertEquals(note, received.poll(3, TimeUnit.SECONDS).text());
+        assertEquals(note, b.getHistory(b.savedContacts().getFirst()).toCompletableFuture()
+                .get().getFirst().text());
+        var sequence = List.of("before", note, note, "after");
+        for (String content : sequence) {
+            a.groupChat(group.id(), content).toCompletableFuture().get();
+            assertEquals("Alice · " + content, received.poll(3, TimeUnit.SECONDS).text());
+        }
+        assertEquals(sequence, a.groupChat(group.id(), null).toCompletableFuture()
+                .get().stream().map(ChatMessage::text).toList());
+        assertFalse(DataProtocol.validGroupContent("x".repeat(4097)));
+    }
+
+    @Test
     void fourMembersReceiveLiveGroupsAndMessagesWhileOutsiderIsExcluded() throws Exception {
         var a = login(alice);
         var b = login(bob);

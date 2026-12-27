@@ -707,12 +707,17 @@ public class ClientHandler implements Runnable {
             }
             if (chat.content() == null) {
                 var history = groupeDAO.history(group.id(), userId);
-                // Four 4096-character messages fit even with six-byte JSON escapes.
-                for (int start = 0; start <= history.size(); start += 4) {
-                    int end = Math.min(start + 4, history.size());
+                // Keep large voice notes in their own frame. Up to four ordinary
+                // messages fit even with six-byte JSON escapes.
+                for (int start = 0; start <= history.size();) {
+                    int end = start;
+                    while (end < history.size() && end < start + 4
+                            && history.get(end).content().length() <= 4096) end++;
+                    if (end == start && start < history.size()) end++;
                     boolean more = end < history.size();
                     if (!sendMessage(DataProtocol.groupMessages(chat.requestId(),
                             history.subList(start, end), more)) || !more) break;
+                    start = end;
                 }
                 return;
             }

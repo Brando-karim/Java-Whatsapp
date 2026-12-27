@@ -708,7 +708,7 @@ public class SocketChatBackend implements ChatBackend {
 
     @Override
     public CompletionStage<List<ChatMessage>> groupChat(int groupId, String text) {
-        if (groupId <= 0 || (text != null && (text.isBlank() || text.length() > 4096))) {
+        if (groupId <= 0 || (text != null && !DataProtocol.validGroupContent(text))) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid group message"));
         }
         String id = newRequestId();

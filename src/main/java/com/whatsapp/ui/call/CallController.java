@@ -140,7 +140,7 @@ public class CallController implements CallListener {
 
     @Override
     public void onCallEnded(String peer) {
-        log.accept("Appel termine (" + peer + ")");
+        log.accept("Appel terminé (" + peer + ")");
         Platform.runLater(() -> {
             if (incomingDialog != null) {
                 incomingDialog.dismiss();

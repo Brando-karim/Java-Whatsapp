@@ -1,6 +1,10 @@
 package com.whatsapp.ui;
 
 import com.whatsapp.ui.contact.AddContactDialog;
+import com.whatsapp.media.VoiceNote;
+import com.whatsapp.ui.chat.MessageBubble;
+import com.whatsapp.ui.chat.VoiceControls;
+import com.whatsapp.ui.core.ChatMessage;
 import com.whatsapp.ui.core.ContactItem;
 import com.whatsapp.ui.core.MockChatBackend;
 import com.whatsapp.ui.profile.Avatars;
@@ -39,6 +43,24 @@ class DesktopDialogsTest {
     @AfterAll
     static void stopToolkit() {
         Platform.exit();
+    }
+
+    @Test
+    void voiceBubblesPreserveGroupSenderAndLeavePlainTextAlone() throws Exception {
+        fx(() -> {
+            var voice = new VoiceControls();
+            var now = java.time.LocalDateTime.now();
+            String note = VoiceNote.encode(new short[VoiceNote.RATE]);
+            var group = MessageBubble.create(new ChatMessage("group:1", "Alice · " + note, now, false), voice);
+            assertEquals("Alice", ((Label) group.lookup(".bubble-text")).getText());
+            assertNotNull(group.lookup(".voice-button"));
+            var mine = MessageBubble.create(new ChatMessage("bob", note, now, true), voice);
+            assertNotNull(mine.lookup(".voice-button"));
+            assertNull(mine.lookup(".bubble-text"));
+            var text = MessageBubble.create(new ChatMessage("bob", "hello", now, false), voice);
+            assertNull(text.lookup(".voice-button"));
+            assertEquals("hello", ((Label) text.lookup(".bubble-text")).getText());
+        });
     }
 
     @Test
