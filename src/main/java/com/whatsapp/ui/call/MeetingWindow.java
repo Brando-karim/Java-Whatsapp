@@ -1,5 +1,7 @@
 package com.whatsapp.ui.call;
 
+import com.whatsapp.ui.util.Styles;
+
 import com.whatsapp.call.CallType;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -37,7 +39,7 @@ public class MeetingWindow {
         this.onLeave = onLeave;
 
         grid.setPadding(new Insets(10));
-        grid.setStyle("-fx-background-color: #1b1b1b;");
+        grid.getStyleClass().add("call-stage");
         grid.setPrefWrapLength(700);
 
         Button muteBtn = new Button("Couper le micro");
@@ -55,7 +57,7 @@ public class MeetingWindow {
             onCamera.accept(enable);
         });
         Button leaveBtn = new Button("Quitter la reunion");
-        leaveBtn.setStyle("-fx-background-color: #d32f2f; -fx-text-fill: white;");
+        leaveBtn.getStyleClass().add("end-call");
         leaveBtn.setOnAction(e -> leave());
 
         HBox controls = new HBox(10, muteBtn, camBtn, leaveBtn);
@@ -65,9 +67,11 @@ public class MeetingWindow {
         BorderPane root = new BorderPane();
         root.setCenter(grid);
         root.setBottom(controls);
+        controls.getStyleClass().add("call-controls");
 
-        stage.setTitle("Reunion : " + room);
+        stage.setTitle("LOQUI - Reunion : " + room);
         stage.setScene(new Scene(root, 760, 520));
+        Styles.apply(stage.getScene());
         stage.setOnCloseRequest(e -> leave());
 
         addParticipant(me);
@@ -88,9 +92,9 @@ public class MeetingWindow {
         view.setPreserveRatio(true);
         StackPane frame = new StackPane(view);
         frame.setPrefSize(320, 240);
-        frame.setStyle("-fx-background-color: #333;");
+        frame.getStyleClass().add("call-frame");
         Label label = new Label(name.equals(me) ? name + " (moi)" : name);
-        label.setStyle("-fx-text-fill: white;");
+        label.getStyleClass().add("call-caption");
         VBox tile = new VBox(4, frame, label);
         views.put(name, view);
         tiles.put(name, tile);

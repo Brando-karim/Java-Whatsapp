@@ -1,7 +1,9 @@
 package com.whatsapp.ui.login;
 
 import com.whatsapp.ui.core.ChatBackend;
-import com.whatsapp.ui.util.Icons;
+import javafx.beans.binding.StringExpression;
+import javafx.scene.image.Image;
+import javafx.scene.image.ImageView;
 import com.whatsapp.protocol.AuthenticationProtocol;
 import javafx.scene.control.Hyperlink;
 import javafx.concurrent.Task;
@@ -17,17 +19,23 @@ import javafx.scene.layout.VBox;
 public class LoginView {
 
     private final VBox root;
+    private final Label subtitle = new Label();
     private boolean loginInProgress;
     private boolean signingUp;
 
     public LoginView(ChatBackend backend, Runnable onLoginSuccess) {
-        Label title = new Label("WhatsApp");
+        ImageView emblem = new ImageView(new Image(
+                LoginView.class.getResource("/images/loqui.png").toExternalForm(), 176, 176, true, true));
+        emblem.setFitWidth(88);
+        emblem.setPreserveRatio(true);
+        emblem.getStyleClass().add("brand-mark");
+        Label title = new Label("LOQUI", emblem);
+        title.setGraphicTextGap(6);
         title.getStyleClass().add("login-title");
 
-        Label subtitle = new Label("Connectez-vous à votre compte");
         subtitle.getStyleClass().add("login-subtitle");
 
-        VBox header = new VBox(6, Icons.brand(), title, subtitle);
+        VBox header = new VBox(4, title, subtitle);
         VBox.setMargin(header, new Insets(0, 0, 10, 0));
         header.setAlignment(Pos.CENTER);
 
@@ -168,6 +176,10 @@ public class LoginView {
         root.setPadding(new Insets(18));
         root.setAlignment(Pos.CENTER);
         root.getStyleClass().add("login-root");
+    }
+
+    public StringExpression windowTitle() {
+        return javafx.beans.binding.Bindings.concat("LOQUI - ", subtitle.textProperty());
     }
 
     public Parent getRoot() {

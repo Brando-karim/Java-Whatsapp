@@ -12,11 +12,11 @@ public class App extends Application {
     @Override
     public void start(Stage stage) {
 
-        Label label = new Label("WhatsApp Desktop");
+        Label label = new Label("LOQUI");
 
         Scene scene = new Scene(label, 500, 300);
 
-        stage.setTitle("WhatsApp Desktop");
+        stage.setTitle("LOQUI");
         stage.setScene(scene);
         stage.show();
     }

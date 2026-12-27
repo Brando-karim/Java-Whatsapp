@@ -483,12 +483,12 @@ public class MainView {
         conversation.setBackground(Icons.wallpaper());
         chat.setCenter(conversation);
         chat.setBottom(bar);
-        Label welcome = new Label("WhatsApp");
-        welcome.getStyleClass().add("login-title");
+        Label welcome = new Label("Vos discussions");
+        welcome.getStyleClass().add("section-heading");
         Label hint = new Label("Sélectionnez une discussion ou ajoutez un contact.");
-        hint.getStyleClass().add("login-subtitle");
+        hint.getStyleClass().add("dialog-hint");
         hint.setWrapText(true);
-        VBox start = new VBox(12, Icons.brand(), welcome, hint);
+        VBox start = new VBox(8, welcome, hint);
         start.setAlignment(Pos.CENTER);
         start.getStyleClass().add("welcome");
         start.visibleProperty().bind(chat.visibleProperty().not());

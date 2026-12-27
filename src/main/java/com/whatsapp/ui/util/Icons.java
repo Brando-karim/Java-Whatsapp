@@ -11,7 +11,6 @@ import javafx.scene.layout.BackgroundSize;
 import javafx.scene.paint.Color;
 import javafx.scene.control.ContentDisplay;
 import javafx.scene.control.Tooltip;
-import javafx.scene.layout.StackPane;
 import javafx.scene.shape.SVGPath;
 import javafx.scene.shape.StrokeLineCap;
 import javafx.scene.shape.StrokeLineJoin;
@@ -50,7 +49,7 @@ public final class Icons {
     public static Background wallpaper() {
         Canvas tile = new Canvas(240, 192);
         var pen = tile.getGraphicsContext2D();
-        pen.setStroke(Color.web("#287F68", 0.09));
+        pen.setStroke(Color.web("#287BC1", 0.05));
         pen.setLineWidth(1.5);
         pen.setLineJoin(StrokeLineJoin.ROUND);
         pen.setLineCap(StrokeLineCap.ROUND);
@@ -69,7 +68,7 @@ public final class Icons {
             pen.stroke();
             pen.restore();
         }
-        pen.setFill(Color.web("#287F68", 0.12));
+        pen.setFill(Color.web("#287BC1", 0.08));
         for (int i = 0; i < 5; i++) {
             pen.fillOval(16 + 48 * i, 74 + (i % 2) * 10, 3, 3);
             pen.fillOval(35 + 48 * i, 163 + (i % 3) * 8, 3, 3);
@@ -81,12 +80,4 @@ public final class Icons {
                 BackgroundPosition.DEFAULT, BackgroundSize.DEFAULT));
     }
 
-    public static StackPane brand() {
-        SVGPath chat = line(CHAT);
-        chat.setScaleX(1.4);
-        chat.setScaleY(1.4);
-        StackPane mark = new StackPane(chat);
-        mark.getStyleClass().add("brand-mark");
-        return mark;
-    }
 }

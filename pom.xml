@@ -9,7 +9,7 @@
     <artifactId>whatsapp-desktop</artifactId>
     <version>1.0-SNAPSHOT</version>
 
-    <name>WhatsApp Desktop Application</name>
+    <name>LOQUI</name>
     <description>Java Client-Server Messaging Application</description>
 
     <properties>

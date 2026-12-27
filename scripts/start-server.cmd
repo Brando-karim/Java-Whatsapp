@@ -27,7 +27,7 @@ mvn -q compile exec:java ^
     -Dwhatsapp.server.port=%SERVER_PORT%
 
 if errorlevel 1 (
-    echo [ERREUR] Le serveur Java WhatsApp n'a pas demarre.
+    echo [ERREUR] Le serveur LOQUI n'a pas demarre.
     exit /b 1
 )
 

@@ -1,4 +1,9 @@
-# Java-Whatsapp
+# LOQUI
+
+LOQUI is a JavaFX messenger with private chats, groups, live presence and calls.
+The desktop client uses a blue Messenger-inspired theme. Its logo appears only
+on the sign-in and registration screens. The repository name, Java packages,
+Maven artifact and configuration keys retain their original technical names.
 
 ## Desktop accounts and groups
 
@@ -158,9 +163,9 @@ in an administrator PowerShell window, replace both sample addresses and the
 interface alias with your own values. Use the active profile for that interface.
 
 ```powershell
-New-NetFirewallRule -DisplayName "WhatsApp Mint test" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 5000,6000 -InterfaceAlias "Ethernet" -LocalAddress 192.168.1.42 -RemoteAddress 192.168.1.43 -Profile Public
+New-NetFirewallRule -DisplayName "LOQUI Mint test" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 5000,6000 -InterfaceAlias "Ethernet" -LocalAddress 192.168.1.42 -RemoteAddress 192.168.1.43 -Profile Public
 # Run after the test
-Remove-NetFirewallRule -DisplayName "WhatsApp Mint test"
+Remove-NetFirewallRule -DisplayName "LOQUI Mint test"
 ```
 
 See [Microsoft's firewall rule parameters](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule).
@@ -168,14 +173,14 @@ For a trusted Private network where the entire subnet should have access, an
 administrator can instead create the following rule:
 
 ```cmd
-netsh advfirewall firewall add rule name="Java WhatsApp chat" ^
+netsh advfirewall firewall add rule name="LOQUI chat" ^
   dir=in action=allow protocol=TCP localport=5000,6000 remoteip=localsubnet profile=private
 ```
 
 Remove the rule when it is no longer needed:
 
 ```cmd
-netsh advfirewall firewall delete rule name="Java WhatsApp chat"
+netsh advfirewall firewall delete rule name="LOQUI chat"
 ```
 
 The server computer must be on the same LAN as the clients. Find its local IPv4 address
