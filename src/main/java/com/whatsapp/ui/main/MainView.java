@@ -9,6 +9,11 @@ import com.whatsapp.call.CallType;
 import com.whatsapp.call.CallSignal;
 import com.whatsapp.network.NetworkConfig;
 import com.whatsapp.ui.chat.MessageBubble;
+import com.whatsapp.ui.chat.AttachmentView;
+import javafx.stage.FileChooser;
+import javafx.scene.control.Alert;
+import javafx.scene.control.ButtonType;
+import com.whatsapp.ui.util.Styles;
 import com.whatsapp.ui.chat.VoiceControls;
 import com.whatsapp.ui.call.CallController;
 import com.whatsapp.ui.contact.AddContactDialog;
@@ -64,6 +69,8 @@ public class MainView {
     private final Label callStatusLabel = new Label("Appels : connexion…");
     private final Button audioCallButton = new Button("Appel audio");
     private final Button videoCallButton = new Button("Appel vidéo");
+    private final Button attach = new Button("Joindre un fichier");
+    private final javafx.beans.property.BooleanProperty uploading = new javafx.beans.property.SimpleBooleanProperty();
     private final TextField input = new TextField();
     private final Button sendButton = new Button("Envoyer");
     private final ObservableList<ContactItem> contacts = FXCollections.observableArrayList();
@@ -491,7 +498,12 @@ public class MainView {
                         : contact != null && sameContact(contact))) send(note, true);
             });
         });
-        HBox bar = new HBox(10, input, mic, sendButton);
+        Icons.decorate(attach, "M20 11L11 20A6 6 0 0 1 2.5 11.5L12 2A4 4 0 0 1 17.7 7.7L8 17.4A2 2 0 0 1 5.2 14.6L14 5.8",
+                "Joindre un fichier ou une image (10 Mo maximum)");
+        attach.getStyleClass().add("header-button");
+        attach.disableProperty().bind(input.disabledProperty().or(uploading));
+        attach.setOnAction(event -> chooseAttachment());
+        HBox bar = new HBox(10, attach, input, mic, sendButton);
         bar.getStyleClass().add("composer-bar");
 
         chat.setVisible(false);
@@ -705,6 +717,65 @@ public class MainView {
                 && contact.userId().equals(selected.userId())));
     }
 
+    private void chooseAttachment() {
+        GroupInfo group = selectedGroup;
+        ContactItem contact = selected;
+        if (group == null && (contact == null || contact.userId() == null)) return;
+        String recipient = chatTitle.getText();
+        var chooser = new FileChooser();
+        chooser.setTitle("Joindre un fichier ou une image");
+        var source = chooser.showOpenDialog(root.getScene().getWindow());
+        if (source == null || disposed) return;
+        if (!source.isFile() || source.length() > com.whatsapp.protocol.Attachment.MAX_BYTES) {
+            attachmentError("Choisissez un fichier de 10 Mo maximum.");
+            return;
+        }
+        var confirm = new Alert(Alert.AlertType.CONFIRMATION, source.getName(), ButtonType.CANCEL, ButtonType.OK);
+        confirm.initOwner(root.getScene().getWindow());
+        confirm.setTitle("LOQUI - Pièce jointe");
+        confirm.setHeaderText("Envoyer ce fichier à " + recipient + " ?");
+        ((Button) confirm.getDialogPane().lookupButton(ButtonType.OK)).setText("Envoyer");
+        Styles.apply(confirm.getDialogPane().getScene());
+        if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK || disposed) return;
+        sendAttachment(source.toPath(), contact, group);
+    }
+
+    private void sendAttachment(java.nio.file.Path path, ContactItem contact, GroupInfo group) {
+        uploading.set(true);
+        var icon = attach.getGraphic();
+        var progress = new javafx.scene.control.ProgressIndicator();
+        progress.setPrefSize(20, 20);
+        attach.setGraphic(progress);
+        int target = group == null ? contact.userId() : group.id();
+        java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try {
+                return AttachmentView.prepare(path);
+            } catch (IOException e) {
+                throw new java.util.concurrent.CompletionException(e);
+            }
+        }).thenCompose(upload -> backend.sendFile(target, group != null, upload.file(), upload.bytes()))
+                .whenComplete((message, error) -> Platform.runLater(() -> {
+                    if (disposed) return;
+                    attach.setGraphic(icon);
+                    uploading.set(false);
+                    if (error != null) {
+                        attachmentError("Envoi impossible. Vérifiez le nom du fichier, sa taille et votre connexion.");
+                    } else if (group == null ? sameContact(contact)
+                            : selectedGroup != null && selectedGroup.id() == target) {
+                        addMessage(message);
+                    }
+                }));
+    }
+
+    private void attachmentError(String text) {
+        var alert = new Alert(Alert.AlertType.ERROR, text);
+        alert.initOwner(root.getScene().getWindow());
+        alert.setTitle("LOQUI - Pièce jointe");
+        alert.setHeaderText(null);
+        Styles.apply(alert.getDialogPane().getScene());
+        alert.show();
+    }
+
     private void send() {
         send(input.getText().trim(), false);
     }
@@ -782,7 +853,7 @@ public class MainView {
             messagesBox.getChildren().remove(emptyHistoryLabel);
             emptyHistoryLabel = null;
         }
-        HBox row = MessageBubble.create(message, voice);
+        HBox row = MessageBubble.create(message, voice, backend);
         if (!message.mine() && selectedGroup != null) {
             selectedGroup.members().stream().filter(member -> member.id() == message.senderId())
                     .findFirst().ifPresent(member -> {

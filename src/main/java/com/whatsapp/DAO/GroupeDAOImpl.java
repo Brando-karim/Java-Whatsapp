@@ -249,9 +249,14 @@ public class GroupeDAOImpl implements IGroupeDAO {
     }
 
     public GroupMessage send(int groupId, int userId, String name, String text) throws SQLException {
+        return send(groupId, userId, name, text, null);
+    }
+
+    public GroupMessage send(int groupId, int userId, String name, String text, byte[] file) throws SQLException {
         String now = LocalDateTime.now().toString();
         try (Connection db = DatabaseConnection.seConnecter()) {
             if (db == null) throw new SQLException("Group database unavailable");
+            db.setAutoCommit(false);
             try (var insert = db.prepareStatement("""
                     INSERT INTO message(conversation_id, expediteur_id, type, contenu, dateEnvoi)
                     SELECT c.id, p.utilisateur_id, 'NORMAL', ?, ?
@@ -265,8 +270,14 @@ public class GroupeDAOImpl implements IGroupeDAO {
                 if (insert.executeUpdate() != 1) throw new SQLException("Not a group member");
                 try (var keys = insert.getGeneratedKeys()) {
                     if (!keys.next()) throw new SQLException("Missing group message ID");
-                    return new GroupMessage(groupId, keys.getInt(1), userId, name, text, now);
+                    int id = keys.getInt(1);
+                    if (file != null) FichierDAOImpl.store(db, id, userId, text, file);
+                    db.commit();
+                    return new GroupMessage(groupId, id, userId, name, text, now);
                 }
+            } catch (SQLException e) {
+                db.rollback();
+                throw e;
             }
         }
     }

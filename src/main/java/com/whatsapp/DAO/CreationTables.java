@@ -145,6 +145,7 @@ public class CreationTables {
                                                 + "FOREIGN KEY (sender_id) "
                                                 + "REFERENCES utilisateur(id) ON DELETE SET NULL)");
                                 migrateFichierTable(c, st);
+                                ensureColumn(st, "fichier", "payload", "BLOB");
                                 st.execute("CREATE INDEX IF NOT EXISTS "
                                                 + "idx_fichier_message_id "
                                                 + "ON fichier (message_id)");
