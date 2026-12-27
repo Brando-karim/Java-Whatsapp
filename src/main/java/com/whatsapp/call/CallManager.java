@@ -17,7 +17,7 @@ import java.util.Base64;
 
 /**
  * Cote CLIENT : connexion au CallServer, gestion des appels et des reunions.
- * Les evenements sont envoyes a un CallListener (thread reseau).
+ * Les evenements reseau et les changements locaux sont envoyes au CallListener.
  */
 public class CallManager {
     private final String username;
@@ -50,14 +50,20 @@ public class CallManager {
     // ---------- Connexion ----------
 
     public void connect(String host, int port) throws IOException {
-        socket = new Socket(host, port);
+        connect(host, port, null);
+    }
+
+    public void connect(String host, int port, String token) throws IOException {
+        socket = new Socket();
+        socket.connect(new java.net.InetSocketAddress(host, port), 5000);
         in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
         out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
         connected = true;
         Thread reader = new Thread(this::readLoop, "call-reader");
         reader.setDaemon(true);
         reader.start();
-        sendSignal(CallSignal.build(CallSignal.REGISTER, username));
+        sendSignal(token == null ? CallSignal.build(CallSignal.REGISTER, username)
+                : CallSignal.build(CallSignal.REGISTER, username, token));
     }
 
     public void disconnect() {
@@ -153,11 +159,15 @@ public class CallManager {
 
     /** Termine l'appel en cours (ou annule un appel qui sonne encore). */
     public void endCall() {
-        if (currentCall != null) {
-            sendSignal(CallSignal.build(CallSignal.CALL_END));
+        Call call = currentCall;
+        if (call == null) {
+            return;
         }
         currentCall = null;
+        sendSignal(CallSignal.build(CallSignal.CALL_END));
         stopMedia();
+        // Le serveur ne signale la fin de l'appel qu'a l'autre participant.
+        listener.onCallEnded(call.getOther(username));
     }
 
     // ---------- Reunions ----------

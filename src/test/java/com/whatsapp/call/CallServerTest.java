@@ -93,7 +93,22 @@ class CallServerTest {
 
         alice.endCall();
         assertEquals("ended:alice", rb.next());
+        assertEquals("ended:bob", ra.next());
         assertNull(alice.getCurrentCall());
+    }
+
+    @Test
+    void raccrocherCoteDestinataireNotifieLesDeuxClients() throws Exception {
+        alice.startCall("bob", CallType.AUDIO);
+        assertEquals("incoming:alice:AUDIO", rb.next());
+        bob.acceptCall();
+        assertEquals("accepted", ra.next());
+        assertEquals("accepted", rb.next());
+
+        bob.endCall();
+        assertEquals("ended:bob", ra.next());
+        assertEquals("ended:alice", rb.next());
+        assertNull(bob.getCurrentCall());
     }
 
     @Test

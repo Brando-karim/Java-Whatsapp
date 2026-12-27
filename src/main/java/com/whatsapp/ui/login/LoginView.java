@@ -1,6 +1,11 @@
 package com.whatsapp.ui.login;
 
 import com.whatsapp.ui.core.ChatBackend;
+import javafx.beans.binding.StringExpression;
+import javafx.scene.image.Image;
+import javafx.scene.image.ImageView;
+import com.whatsapp.protocol.AuthenticationProtocol;
+import javafx.scene.control.Hyperlink;
 import javafx.concurrent.Task;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -14,20 +19,35 @@ import javafx.scene.layout.VBox;
 public class LoginView {
 
     private final VBox root;
+    private final Label subtitle = new Label();
     private boolean loginInProgress;
+    private boolean signingUp;
 
     public LoginView(ChatBackend backend, Runnable onLoginSuccess) {
-        Label title = new Label("WhatsApp");
+        ImageView emblem = new ImageView(new Image(
+                LoginView.class.getResource("/images/loqui.png").toExternalForm(), 176, 176, true, true));
+        emblem.setFitWidth(88);
+        emblem.setPreserveRatio(true);
+        emblem.getStyleClass().add("brand-mark");
+        Label title = new Label("LOQUI", emblem);
+        title.setGraphicTextGap(6);
         title.getStyleClass().add("login-title");
 
-        Label subtitle = new Label("Connectez-vous à votre compte");
         subtitle.getStyleClass().add("login-subtitle");
 
         VBox header = new VBox(4, title, subtitle);
+        VBox.setMargin(header, new Insets(0, 0, 10, 0));
         header.setAlignment(Pos.CENTER);
 
         TextField emailField = new TextField();
-        emailField.setPromptText("Adresse e-mail");
+        emailField.setPromptText("Adresse e-mail ou téléphone");
+        TextField name = new TextField();
+        name.setPromptText("Nom complet");
+        TextField phone = new TextField();
+        phone.setPromptText("Téléphone international (facultatif)");
+        PasswordField confirm = new PasswordField();
+        confirm.setPromptText("Confirmer le mot de passe");
+        Hyperlink toggle = new Hyperlink("Créer un compte");
 
         PasswordField passwordField = new PasswordField();
         passwordField.setPromptText("Mot de passe");
@@ -39,6 +59,29 @@ public class LoginView {
         Label errorLabel = new Label();
         errorLabel.getStyleClass().add("error-label");
         errorLabel.setWrapText(true);
+        errorLabel.visibleProperty().bind(errorLabel.textProperty().isNotEmpty());
+        errorLabel.managedProperty().bind(errorLabel.visibleProperty());
+
+        Runnable updateForm = () -> {
+            for (TextField field : java.util.List.of(name, phone, confirm)) {
+                field.setVisible(signingUp);
+                field.setManaged(signingUp);
+                field.clear();
+            }
+            passwordField.clear();
+            errorLabel.setText("");
+            subtitle.setText(signingUp ? "Créez votre compte" : "Connectez-vous à votre compte");
+            emailField.setPromptText(signingUp ? "Adresse e-mail" : "Adresse e-mail ou téléphone");
+            passwordField.setPromptText(signingUp ? "Mot de passe (10 caractères min.)" : "Mot de passe");
+            loginButton.setText(signingUp ? "Créer mon compte" : "Se connecter");
+            toggle.setText(signingUp ? "Déjà inscrit ? Se connecter" : "Créer un compte");
+            toggle.setVisited(false);
+        };
+        toggle.setOnAction(e -> {
+            signingUp = !signingUp;
+            updateForm.run();
+        });
+        updateForm.run();
 
         loginButton.setOnAction(e -> {
             if (loginInProgress) {
@@ -53,6 +96,17 @@ public class LoginView {
                 return;
             }
 
+            String fullName = name.getText().strip();
+            String number = phone.getText().strip();
+            boolean register = signingUp;
+            if (register) {
+                String error = AuthenticationProtocol.validationError(fullName, email, number, password);
+                if (error != null || !password.equals(confirm.getText())) {
+                    errorLabel.setText(error != null ? error : "Les mots de passe ne correspondent pas.");
+                    return;
+                }
+            }
+            toggle.setDisable(true);
             loginInProgress = true;
             loginButton.setDisable(true);
             errorLabel.setText("");
@@ -61,7 +115,8 @@ public class LoginView {
                 @Override
                 protected Boolean call() throws Exception {
                     ChatBackend.LoginResult result =
-                            backend.loginWithResult(email, password);
+                            register ? backend.register(fullName, email, number, password)
+                                    : backend.loginWithResult(email, password);
                     if (result.status() != ChatBackend.LoginStatus.SUCCESS) {
                         throw new LoginFailure(result);
                     }
@@ -81,16 +136,17 @@ public class LoginView {
 
             loginTask.setOnFailed(event -> {
                 loginInProgress = false;
+                toggle.setDisable(false);
                 Throwable failure = loginTask.getException();
                 if (failure instanceof LoginFailure loginFailure) {
                     ChatBackend.LoginResult result = loginFailure.result();
-                    errorLabel.setText(switch (result.status()) {
+                    errorLabel.setText(register ? result.message() : switch (result.status()) {
                         case UNKNOWN_EMAIL ->
-                                "Cet email n'est pas enregistré.";
+                                "Adresse ou numéro inconnu.";
                         case INVALID_CREDENTIALS ->
                                 "Mot de passe incorrect.";
                         case SERVER_ERROR ->
-                                "Le serveur a refusé la connexion.";
+                                result.message();
                         case SUCCESS ->
                                 "Authentification inattendue.";
                     });
@@ -109,15 +165,21 @@ public class LoginView {
         emailField.setOnAction(e -> triggerLogin.run());
         passwordField.setOnAction(e -> triggerLogin.run());
 
-        VBox card = new VBox(14, header, emailField, passwordField, loginButton, errorLabel);
+        confirm.setOnAction(e -> triggerLogin.run());
+        VBox card = new VBox(12, header, name, emailField, phone, passwordField, confirm,
+                loginButton, toggle, errorLabel);
         card.setAlignment(Pos.CENTER);
-        card.setMaxWidth(340);
+        card.setMaxWidth(374);
         card.getStyleClass().add("login-card");
 
         root = new VBox(card);
-        root.setPadding(new Insets(28));
+        root.setPadding(new Insets(18));
         root.setAlignment(Pos.CENTER);
         root.getStyleClass().add("login-root");
+    }
+
+    public StringExpression windowTitle() {
+        return javafx.beans.binding.Bindings.concat("LOQUI - ", subtitle.textProperty());
     }
 
     public Parent getRoot() {

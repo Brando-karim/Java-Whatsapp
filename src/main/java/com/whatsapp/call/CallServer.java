@@ -36,6 +36,7 @@ public class CallServer {
     public static final long DEFAULT_CALL_TIMEOUT_MILLIS = 30_000L;
 
     private final int port;
+    private final com.whatsapp.server.ClientManager sessions;
     private final long callTimeoutMillis;
     private final Map<String, Handler> users = new ConcurrentHashMap<>();
     private final Map<String, Meeting> meetings = new ConcurrentHashMap<>();
@@ -53,6 +54,11 @@ public class CallServer {
     }
 
     public CallServer(int port, long callTimeoutMillis) {
+        this(port, callTimeoutMillis, null);
+    }
+
+    public CallServer(int port, long callTimeoutMillis, com.whatsapp.server.ClientManager sessions) {
+        this.sessions = sessions;
         this.port = port;
         if (callTimeoutMillis < 1) {
             throw new IllegalArgumentException("Call timeout must be positive.");
@@ -63,13 +69,18 @@ public class CallServer {
     public static void main(String[] args) throws IOException {
         int port = args.length > 0 ? Integer.parseInt(args[0]) : DEFAULT_PORT;
         CallServer server = new CallServer(port);
-        server.start();
+        // The standalone demo has no authenticated chat sessions.
+        server.start(java.net.InetAddress.getLoopbackAddress());
         System.out.println("[CallServer] Demarre sur le port " + server.getPort());
     }
 
     /** Demarre le serveur (retourne immediatement, l'ecoute se fait dans un thread). */
     public void start() throws IOException {
-        serverSocket = new ServerSocket(port);
+        start(null);
+    }
+
+    public void start(java.net.InetAddress address) throws IOException {
+        serverSocket = new ServerSocket(port, 50, address);
         running = true;
         timeoutExecutor = Executors.newScheduledThreadPool(1,
                 runnable -> {
@@ -210,6 +221,21 @@ public class CallServer {
             h.sendSignal(CallSignal.build(CallSignal.ERROR, "INVALID_USERNAME"));
             return;
         }
+        if (sessions != null) {
+            int id;
+            try {
+                id = Integer.parseInt(name.substring(name.lastIndexOf('#') + 1));
+            } catch (NumberFormatException invalid) {
+                id = -1;
+            }
+            var session = sessions.getClient(id);
+            if (p.length != 3 || session == null || users.containsKey(name)
+                    || !session.attachCall(name, p[2], h.socket)) {
+                h.sendSignal(CallSignal.build(CallSignal.ERROR, "INVALID_SESSION"));
+                h.closeQuietly();
+                return;
+            }
+        }
         if (users.putIfAbsent(name, h) != null) {
             h.sendSignal(CallSignal.build(CallSignal.ERROR, "USERNAME_TAKEN"));
             return;
@@ -227,6 +253,10 @@ public class CallServer {
     }
 
     private void groupCallStart(Handler h, String[] p) {
+        if (sessions == null) {
+            h.sendSignal(CallSignal.build(CallSignal.CALL_FAILED, "AUTH_REQUIRED"));
+            return;
+        }
         if (p.length < 3) {
             h.sendSignal(CallSignal.build(CallSignal.CALL_FAILED, "BAD_REQUEST"));
             return;
@@ -265,8 +295,9 @@ public class CallServer {
         Set<String> members = new HashSet<>();
         boolean callerIsMember = false;
         for (ContactInfo member : group.members()) {
-            members.add(member.displayName());
-            callerIsMember |= member.displayName().equals(h.username);
+            String identity = CallSignal.identity(member.id(), member.displayName());
+            members.add(identity);
+            callerIsMember |= identity.equals(h.username);
         }
         if (!callerIsMember) {
             h.sendSignal(CallSignal.build(CallSignal.CALL_FAILED, "NOT_GROUP_MEMBER"));
@@ -526,7 +557,7 @@ public class CallServer {
 
     private void cleanup(Handler h) {
         synchronized (lock) {
-            groupCallReject(h, new String[] {CallSignal.GROUP_CALL_REJECT});
+            if (h.username != null) groupCallReject(h, new String[] {CallSignal.GROUP_CALL_REJECT});
             callEnd(h);
             meetingLeave(h);
             if (h.username != null) {

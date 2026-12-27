@@ -1,5 +1,7 @@
 package com.whatsapp.ui.call;
 
+import com.whatsapp.ui.util.Styles;
+
 import com.whatsapp.call.CallType;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
@@ -47,12 +49,12 @@ public class CallWindow {
         localView.setPreserveRatio(true);
 
         StackPane center = new StackPane();
-        center.setStyle("-fx-background-color: #111;");
+        center.getStyleClass().add("call-stage");
         center.setPrefSize(640, 400);
         Label placeholder = new Label(type == CallType.VIDEO
                 ? "En attente de la video de " + peer + "..."
                 : "Appel audio avec " + peer);
-        placeholder.setStyle("-fx-text-fill: white; -fx-font-size: 18px;");
+        placeholder.getStyleClass().add("call-placeholder");
         center.getChildren().add(placeholder);
         if (type == CallType.VIDEO) {
             center.getChildren().addAll(remoteView, localView);
@@ -75,7 +77,7 @@ public class CallWindow {
             onCamera.accept(enable);
         });
         Button hangupBtn = new Button("Raccrocher");
-        hangupBtn.setStyle("-fx-background-color: #d32f2f; -fx-text-fill: white;");
+        hangupBtn.getStyleClass().add("end-call");
         hangupBtn.setOnAction(e -> hangup());
 
         HBox controls = new HBox(10, timerLabel, muteBtn, camBtn, hangupBtn);
@@ -85,9 +87,11 @@ public class CallWindow {
         BorderPane root = new BorderPane();
         root.setCenter(center);
         root.setBottom(controls);
+        controls.getStyleClass().add("call-controls");
 
-        stage.setTitle((type == CallType.VIDEO ? "Appel video" : "Appel audio") + " - " + peer);
+        stage.setTitle("LOQUI - " + (type == CallType.VIDEO ? "Appel video" : "Appel audio") + " - " + peer);
         stage.setScene(new Scene(root));
+        Styles.apply(stage.getScene());
         stage.setOnCloseRequest(e -> hangup());
 
         timer = new Timeline(new KeyFrame(Duration.seconds(1), e -> {

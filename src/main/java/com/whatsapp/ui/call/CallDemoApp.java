@@ -1,5 +1,7 @@
 package com.whatsapp.ui.call;
 
+import com.whatsapp.ui.util.Styles;
+
 import com.whatsapp.call.CallServer;
 import com.whatsapp.call.CallType;
 import javafx.application.Application;
@@ -75,7 +77,7 @@ public class CallDemoApp extends Application {
                 videoBtn.setDisable(false);
                 meetAudioBtn.setDisable(false);
                 meetVideoBtn.setDisable(false);
-                stage.setTitle("Appels - " + name);
+                stage.setTitle("LOQUI - Appels - " + name);
             } catch (Exception ex) {
                 logArea.appendText("Connexion impossible : " + ex.getMessage() + "\n");
             }
@@ -85,8 +87,9 @@ public class CallDemoApp extends Application {
         meetAudioBtn.setOnAction(e -> controller.joinMeeting(roomField.getText().trim(), CallType.AUDIO));
         meetVideoBtn.setOnAction(e -> controller.joinMeeting(roomField.getText().trim(), CallType.VIDEO));
 
-        stage.setTitle("Appels - test");
+        stage.setTitle("LOQUI - Appels - test");
         stage.setScene(new Scene(root, 520, 380));
+        Styles.apply(stage.getScene());
         stage.setOnCloseRequest(e -> {
             if (controller != null) {
                 controller.disconnect();

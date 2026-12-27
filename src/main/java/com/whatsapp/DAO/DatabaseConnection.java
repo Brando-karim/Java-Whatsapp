@@ -10,6 +10,16 @@ public class DatabaseConnection {
     private static final String DEFAULT_DATABASE_PATH = "whatsapp.db";
 
     public static Connection seConnecter() {
+        return connect(false);
+    }
+
+    // Reserve the writer before a read-modify-write sequence. Two deferred
+    // readers cannot both upgrade their locks, even with busy_timeout set.
+    static Connection forWriteTransaction() {
+        return connect(true);
+    }
+
+    private static Connection connect(boolean immediate) {
 
         try {
             Class.forName("org.sqlite.JDBC");
@@ -20,7 +30,9 @@ public class DatabaseConnection {
             if (databasePath.isBlank()) {
                 databasePath = DEFAULT_DATABASE_PATH;
             }
-            Connection connexion = DriverManager.getConnection("jdbc:sqlite:" + databasePath);
+            var options = new java.util.Properties();
+            if (immediate) options.setProperty("transaction_mode", "IMMEDIATE");
+            Connection connexion = DriverManager.getConnection("jdbc:sqlite:" + databasePath, options);
             try (var statement = connexion.createStatement()) {
                 statement.execute("PRAGMA busy_timeout = 5000");
                 statement.execute("PRAGMA foreign_keys = ON");

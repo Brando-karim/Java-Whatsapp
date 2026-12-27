@@ -32,6 +32,31 @@ public final class AuthenticationProtocol {
         }
     }
 
+    public static String encodeRegistration(String name, String email, String phone, String password) {
+        return JSON.createObjectNode().put("type", "REGISTER").put("name", name)
+                .put("email", email).put("phone", phone).put("password", password).toString();
+    }
+
+    public static String validationError(String name, String email, String phone, String password) {
+        if (name == null || name.isBlank() || name.length() > 80
+                || name.chars().anyMatch(Character::isISOControl)) {
+            return "Saisissez un nom valide (80 caractères maximum).";
+        }
+        if (email == null || email.length() > 254
+                || !email.matches("[A-Za-z0-9_+%-]+(?:\\.[A-Za-z0-9_+%-]+)*@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+")) {
+            return "Adresse e-mail invalide.";
+        }
+        if (phone != null && !phone.isBlank()
+                && !phone.replaceAll("[\\s().-]", "").replaceFirst("^00", "+")
+                        .matches("\\+?[0-9]{7,15}")) {
+            return "Numéro de téléphone invalide (7 à 15 chiffres).";
+        }
+        if (password == null || password.isBlank() || password.length() < 10 || password.length() > 256) {
+            return "Utilisez un mot de passe de 10 à 256 caractères.";
+        }
+        return null;
+    }
+
     public static Request decodeRequest(String line) throws IOException {
         if (line == null || line.isBlank()) {
             throw new IOException("Malformed authentication request.");
@@ -43,7 +68,7 @@ public final class AuthenticationProtocol {
             throw new IOException("Malformed authentication request.", e);
         }
         if (root == null || !root.isObject()
-                || !"AUTH".equals(text(root, "type"))) {
+                || !("AUTH".equals(text(root, "type")) || "REGISTER".equals(text(root, "type")))) {
             throw new IOException("Malformed authentication request.");
         }
         String email = text(root, "email");
@@ -51,14 +76,23 @@ public final class AuthenticationProtocol {
         if (email == null || email.isBlank() || password == null || password.isBlank()) {
             throw new IOException("Authentication request is missing credentials.");
         }
-        return new Request(email, password);
+        boolean register = "REGISTER".equals(text(root, "type"));
+        if (register && root.hasNonNull("phone") && !root.get("phone").isTextual()) {
+            throw new IOException("Invalid phone.");
+        }
+        return new Request(email, password, register, text(root, "name"), text(root, "phone"));
     }
 
     public static String encodeSuccess(
             int userId,
             String name,
             String email) {
+        return encodeSuccess(userId, name, email, null);
+    }
+
+    public static String encodeSuccess(int userId, String name, String email, String callToken) {
         ObjectNode response = JSON.createObjectNode();
+        if (callToken != null) response.put("callToken", callToken);
         response.put("type", "AUTH_OK");
         ObjectNode user = response.putObject("user");
         user.put("id", userId);
@@ -114,7 +148,7 @@ public final class AuthenticationProtocol {
                     || email == null || email.isBlank()) {
                 throw new IOException("Malformed authenticated user.");
             }
-            return new Response.Success(idNode.intValue(), name, email);
+            return new Response.Success(idNode.intValue(), name, email, text(root, "callToken"));
         }
         if ("AUTH_ERROR".equals(type)) {
             String code = text(root, "code");
@@ -132,11 +166,11 @@ public final class AuthenticationProtocol {
         return value != null && value.isTextual() ? value.textValue() : null;
     }
 
-    public record Request(String email, String password) {
+    public record Request(String email, String password, boolean register, String name, String phone) {
     }
 
     public sealed interface Response permits Response.Success, Response.Failure {
-        record Success(int id, String name, String email) implements Response {
+        record Success(int id, String name, String email, String callToken) implements Response {
         }
 
         record Failure(String code, String message) implements Response {

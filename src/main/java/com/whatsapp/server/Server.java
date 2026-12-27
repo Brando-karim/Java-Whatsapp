@@ -2,6 +2,7 @@
 package com.whatsapp.server;
 
 import com.whatsapp.DAO.CreationTables;
+import com.whatsapp.call.CallServer;
 import com.whatsapp.network.NetworkConfig;
 
 import java.io.IOException;
@@ -32,6 +33,9 @@ public class Server {
 
         ClientManager clientManager = new ClientManager();
 
+        CallServer calls = new CallServer(CallServer.DEFAULT_PORT,
+                CallServer.DEFAULT_CALL_TIMEOUT_MILLIS, clientManager);
+
         ExecutorService threadPool = new ThreadPoolExecutor(
                 10,
                 10,
@@ -45,6 +49,11 @@ public class Server {
             try (ServerSocket serverSocket = new ServerSocket(
                     port, 50, InetAddress.getByName(host))) {
 
+                try {
+                    calls.start(InetAddress.getByName(host));
+                } catch (IOException unavailable) {
+                    System.err.println("Calls unavailable: " + unavailable.getMessage());
+                }
                 System.out.println("Serveur démarré sur " + host + ":" + port + " !");
                 System.out.println("En attente des clients...");
 
@@ -81,6 +90,7 @@ public class Server {
 
         } finally {
 
+            calls.stop();
             threadPool.shutdownNow();
             System.out.println("Serveur arrêté.");
         }

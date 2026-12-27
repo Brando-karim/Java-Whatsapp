@@ -90,6 +90,12 @@ public class ClientManager {
         }
     }
 
+    void publishAvatar(int ownerId) {
+        for (ClientHandler client : clients.values()) {
+            client.refreshAvatar(ownerId, false);
+        }
+    }
+
     public int getConnectedClientsCount() {
         return clients.size();
     }

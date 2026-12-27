@@ -3,6 +3,8 @@ package com.whatsapp.ui.core;
 import com.whatsapp.model.AuthenticatedUser;
 import com.whatsapp.model.ContactInfo;
 import com.whatsapp.model.GroupInfo;
+import com.whatsapp.model.UserProfile;
+import com.whatsapp.model.MessageDeliveryStatus;
 import com.whatsapp.network.NetworkConfig;
 import com.whatsapp.protocol.AuthenticationProtocol;
 import com.whatsapp.protocol.ChatProtocol;
@@ -116,6 +118,23 @@ public class SocketChatBackend implements ChatBackend {
                     "Email or password is missing.");
         }
 
+        return authenticate(email, AuthenticationProtocol.encodeRequest(email, password));
+    }
+
+    private volatile String callToken;
+
+    @Override
+    public String callToken() { return callToken; }
+
+    @Override
+    public LoginResult register(String name, String email, String phone, String password)
+            throws IOException {
+        String error = AuthenticationProtocol.validationError(name, email, phone, password);
+        if (error != null) return LoginResult.failure(LoginStatus.INVALID_CREDENTIALS, error);
+        return authenticate(email, AuthenticationProtocol.encodeRegistration(name, email, phone, password));
+    }
+
+    private LoginResult authenticate(String email, String command) throws IOException {
         Socket candidate = new Socket();
         synchronized (lifecycleLock) {
             if (closed) {
@@ -138,7 +157,7 @@ public class SocketChatBackend implements ChatBackend {
             candidateOutput = new PrintWriter(
                     candidate.getOutputStream(), true, StandardCharsets.UTF_8);
 
-            candidateOutput.println(AuthenticationProtocol.encodeRequest(email, password));
+            candidateOutput.println(command);
             if (candidateOutput.checkError()) {
                 throw new IOException("Could not send authentication details.");
             }
@@ -171,6 +190,7 @@ public class SocketChatBackend implements ChatBackend {
                     authenticatedUser = new AuthenticatedUser(
                             success.id(), success.name(), success.email());
                     currentUserName = success.name();
+                    callToken = success.callToken();
                 }
             } else if (response.startsWith("ERREUR")) {
                 return LoginResult.failure(
@@ -232,6 +252,7 @@ public class SocketChatBackend implements ChatBackend {
                         socket = null;
                         authenticated = false;
                         authenticatedUser = null;
+                        callToken = null;
                         currentUserName = "Moi";
                     }
                 }
@@ -252,12 +273,22 @@ public class SocketChatBackend implements ChatBackend {
 
     @Override
     public List<ContactItem> getContacts() throws IOException {
+        return contacts(false);
+    }
+
+    @Override
+    public List<ContactItem> savedContacts() throws IOException {
+        return contacts(true);
+    }
+
+    private List<ContactItem> contacts(boolean saved) throws IOException {
         synchronized (contactsRequestLock) {
             ensureAuthenticated();
             String requestId = newRequestId();
             ContactsPending pending = new ContactsPending();
             long generation = registerPending(requestId, pending);
-            writeLine(DataProtocol.encodeContactsRequest(requestId), generation)
+            writeLine(saved ? DataProtocol.encodeSavedContacts(requestId)
+                    : DataProtocol.encodeContactsRequest(requestId), generation)
                     .whenComplete((ignored, failure) -> {
                 if (failure != null) {
                     failPending(requestId, generation, asIOException(failure));
@@ -429,6 +460,7 @@ public class SocketChatBackend implements ChatBackend {
             input = null;
             output = null;
             authenticatedUser = null;
+            callToken = null;
             currentUserName = "Moi";
         }
 
@@ -617,10 +649,128 @@ public class SocketChatBackend implements ChatBackend {
         throw new IOException("Unsupported JSON message response.");
     }
 
+    @Override
+    public CompletionStage<UserProfile> getProfile() {
+        String id = newRequestId();
+        return requestProfile(id, DataProtocol.profileRequest(id));
+    }
+
+    @Override
+    public CompletionStage<UserProfile> updatePhoto(String thumbnail) {
+        String id = newRequestId();
+        try {
+            return requestProfile(id, DataProtocol.photoRequest(id, thumbnail));
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    private CompletionStage<UserProfile> requestProfile(String id, String command) {
+        ProfilePending request = new ProfilePending();
+        long generation = registerPending(id, request);
+        writeLine(command, generation).whenComplete((ignored, failure) -> {
+            if (failure != null) failPending(id, generation, asIOException(failure));
+        });
+        return request.future;
+    }
+
+    private static final class ProfilePending extends PendingRequest {
+        final CompletableFuture<UserProfile> future = new CompletableFuture<>();
+        CompletableFuture<?> future() { return future; }
+        void fail(IOException failure) { future.completeExceptionally(failure); }
+    }
+
+    private volatile java.util.function.BiConsumer<Integer, String> avatarListener;
+
+    @Override
+    public void onAvatarChanged(java.util.function.BiConsumer<Integer, String> listener) {
+        avatarListener = listener;
+    }
+
+    @Override
+    public void watchAvatar(int userId) {
+        long generation;
+        synchronized (lifecycleLock) {
+            if (!authenticated || closed) return;
+            generation = activeGeneration;
+        }
+        writeLine(DataProtocol.watchAvatar(userId), generation);
+    }
+
+    private volatile Consumer<ContactItem> contactListener;
+    private volatile Consumer<GroupInfo> groupListener;
+
+    @Override
+    public void onContactAdded(Consumer<ContactItem> listener) { contactListener = listener; }
+
+    @Override
+    public void onGroupAdded(Consumer<GroupInfo> listener) { groupListener = listener; }
+
+    @Override
+    public CompletionStage<List<ChatMessage>> groupChat(int groupId, String text) {
+        if (groupId <= 0 || (text != null && !DataProtocol.validGroupContent(text))) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid group message"));
+        }
+        String id = newRequestId();
+        GroupChatPending request = new GroupChatPending();
+        long generation = registerPending(id, request);
+        writeLine(DataProtocol.groupChat(id, groupId, text), generation)
+                .whenComplete((ignored, failure) -> {
+                    if (failure != null) failPending(id, generation, asIOException(failure));
+                });
+        return request.future;
+    }
+
+    private static final class GroupChatPending extends PendingRequest {
+        final List<ChatMessage> page = new ArrayList<>();
+        final CompletableFuture<List<ChatMessage>> future = new CompletableFuture<>();
+        CompletableFuture<?> future() { return future; }
+        void fail(IOException failure) { future.completeExceptionally(failure); }
+    }
+
+    private static ChatMessage groupMessage(DataProtocol.GroupMessage m, int currentId) {
+        boolean mine = m.senderId() == currentId;
+        return new ChatMessage("group:" + m.groupId(), 0, m.id(), m.senderId(), 0,
+                mine ? m.content() : m.sender() + " · " + m.content(),
+                LocalDateTime.parse(m.sentAt()), mine, false, MessageDeliveryStatus.PERSISTED);
+    }
+
     private void handleDataResponse(
             DataProtocol.Response response,
             long generation) throws IOException {
+        if (!isCurrentGeneration(generation)) return;
+        int me = authenticatedUserIdFor(generation);
+        if ("event".equals(response.requestId())) {
+            var avatars = avatarListener;
+            if (response instanceof DataProtocol.AvatarEvent avatar && avatars != null) {
+                avatars.accept(avatar.userId(), avatar.photo());
+                return;
+            }
+            var groups = groupListener;
+            var contacts = contactListener;
+            var messages = messageListenerFor(generation);
+            if (response instanceof DataProtocol.GroupAdded added && groups != null
+                    && added.group().members().stream().anyMatch(m -> m.id() == me)) {
+                groups.accept(added.group());
+            } else if (response instanceof DataProtocol.AddContactOk added && contacts != null) {
+                ContactInfo c = added.contact();
+                contacts.accept(ContactItem.serverUser(c.id(), c.displayName(), c.online()));
+            } else if (response instanceof DataProtocol.GroupMessages batch && messages != null) {
+                batch.messages().forEach(m -> messages.accept(groupMessage(m, me)));
+            }
+            return;
+        }
         PendingRequest request = pendingRequest(response.requestId(), generation);
+        if (request instanceof ProfilePending pending && response instanceof DataProtocol.ProfileResponse data) {
+            if (data.profile().id() != me) throw new IOException("Profile account mismatch");
+            pending.future.complete(data.profile());
+            return;
+        }
+        if (request instanceof GroupChatPending chat && response instanceof DataProtocol.GroupMessages batch) {
+            batch.messages().forEach(m -> chat.page.add(groupMessage(m, me)));
+            if (!batch.more()) chat.future.complete(List.copyOf(chat.page));
+            return;
+        }
         if (request == null) {
             return;
         }
@@ -684,8 +834,9 @@ public class SocketChatBackend implements ChatBackend {
                     throw new IOException("Group response does not include the current user.");
                 }
             }
-            if (pendingRequests.remove(response.requestId(), request)) {
-                groupsPending.future.complete(groupsResponse.groups());
+            groupsPending.groups.addAll(groupsResponse.groups());
+            if (!groupsResponse.more() && pendingRequests.remove(response.requestId(), request)) {
+                groupsPending.future.complete(List.copyOf(groupsPending.groups));
             }
             return;
         }
@@ -1003,6 +1154,7 @@ public class SocketChatBackend implements ChatBackend {
             input = null;
             output = null;
             authenticatedUser = null;
+            callToken = null;
             currentUserName = "Moi";
             disconnectedListener = connectionLostListener;
             disconnectedContacts = contactsPending != null
@@ -1199,6 +1351,7 @@ public class SocketChatBackend implements ChatBackend {
     }
 
     private static final class GroupsPending extends PendingRequest {
+        private final List<GroupInfo> groups = new ArrayList<>();
         private final CompletableFuture<List<GroupInfo>> future = new CompletableFuture<>();
 
         public CompletableFuture<List<GroupInfo>> future() {

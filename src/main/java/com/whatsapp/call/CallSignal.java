@@ -35,6 +35,10 @@ public final class CallSignal {
     public static final String PARTICIPANT_LEFT = "PARTICIPANT_LEFT";
     public static final String ERROR = "ERROR";
 
+    public static String identity(int id, String name) {
+        return name.replace('|', ' ').replace(',', ' ').strip() + " #" + id;
+    }
+
     public static String build(String command, String... args) {
         StringBuilder sb = new StringBuilder(command);
         for (String a : args) {

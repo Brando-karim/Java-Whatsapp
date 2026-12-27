@@ -2,6 +2,7 @@
 package com.whatsapp.DAO;
 
 import com.whatsapp.model.ContactInfo;
+import com.whatsapp.model.UserProfile;
 import com.whatsapp.model.StatutUtilisateur;
 import com.whatsapp.model.Utilisateur;
 
@@ -18,8 +19,8 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
     @Override
     public void ajouter(Utilisateur u) throws SQLException {
         String sql = "INSERT INTO utilisateur "
-                + "(nom, email, motdepasse, statut, telephone, photo_profil) "
-                + "VALUES (?, ?, ?, ?, ?, ?)";
+                + "(nom, email, motdepasse, statut, telephone, photo_profil, password_version) "
+                + "VALUES (?, ?, ?, ?, ?, ?, 1)";
 
         try (Connection con = DatabaseConnection.seConnecter()) {
 
@@ -32,7 +33,7 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
 
                 ps.setString(1, u.getNom());
                 ps.setString(2, blankToNull(u.getEmail()));
-                ps.setString(3, u.getMotdepasse());
+                ps.setString(3, Passwords.hash(u.getMotdepasse()));
                 ps.setString(4, u.getStatut().name());
                 ps.setString(5, normalizePhone(u.getTelephone()));
                 ps.setString(6, blankToNull(u.getPhotoProfil()));
@@ -103,7 +104,7 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
 
     @Override
     public void modifier(Utilisateur u) {
-        String sql = "UPDATE utilisateur SET nom = ?, email = ?, motdepasse = ?, statut = ?, "
+        String sql = "UPDATE utilisateur SET nom = ?, email = ?, motdepasse = ?, password_version = 1, statut = ?, "
                 + "telephone = ?, photo_profil = ? WHERE id = ?";
 
         try (Connection con = DatabaseConnection.seConnecter()) {
@@ -113,7 +114,10 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
             try (PreparedStatement ps = con.prepareStatement(sql)) {
                 ps.setString(1, u.getNom());
                 ps.setString(2, blankToNull(u.getEmail()));
-                ps.setString(3, u.getMotdepasse());
+                Utilisateur current = rechercher(u.getId());
+                if (current == null) return;
+                ps.setString(3, current.getMotdepasse().equals(u.getMotdepasse())
+                        ? current.getMotdepasse() : Passwords.hash(u.getMotdepasse()));
                 ps.setString(4, u.getStatut().name());
                 ps.setString(5, normalizePhone(u.getTelephone()));
                 ps.setString(6, blankToNull(u.getPhotoProfil()));
@@ -124,6 +128,61 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
 
         } catch (Exception e) {
             e.printStackTrace();
+        }
+    }
+
+    public UserProfile profile(int userId) throws SQLException {
+        try (Connection db = DatabaseConnection.seConnecter()) {
+            if (db == null) throw new SQLException("Profile database unavailable");
+            try (var query = db.prepareStatement(
+                    "SELECT nom, email, telephone, photo_profil FROM utilisateur WHERE id=?")) {
+                query.setInt(1, userId);
+                try (var row = query.executeQuery()) {
+                    if (!row.next()) throw new SQLException("Account unavailable");
+                    String photo = row.getString(4);
+                    return new UserProfile(userId, row.getString(1), row.getString(2),
+                            row.getString(3), UserProfile.validPhoto(photo) ? photo : null);
+                }
+            }
+        }
+    }
+
+    /** Empty means there is no relationship. An authorized user may have no photo. */
+    public java.util.Optional<String> visibleAvatar(int viewerId, int ownerId) throws SQLException {
+        try (Connection db = DatabaseConnection.seConnecter()) {
+            if (db == null) throw new SQLException("Profile database unavailable");
+            try (var query = db.prepareStatement("""
+                    SELECT photo_profil FROM utilisateur
+                    WHERE id = ?1 AND (id = ?2 OR EXISTS (
+                        SELECT 1 FROM contact WHERE utilisateur_id = ?2 AND contact_id = ?1
+                    ) OR EXISTS (
+                        SELECT 1 FROM participant viewer
+                        JOIN participant owner ON owner.conversation_id = viewer.conversation_id
+                        JOIN conversation c ON c.id = viewer.conversation_id
+                        WHERE viewer.utilisateur_id = ?2 AND owner.utilisateur_id = ?1
+                          AND c.type = 'GROUPE'
+                    ))
+                    """)) {
+                query.setInt(1, ownerId);
+                query.setInt(2, viewerId);
+                try (var row = query.executeQuery()) {
+                    if (!row.next()) return java.util.Optional.empty();
+                    String photo = row.getString(1);
+                    return java.util.Optional.of(UserProfile.validPhoto(photo) ? photo : "");
+                }
+            }
+        }
+    }
+
+    public void updatePhoto(int userId, String photo) throws SQLException {
+        if (photo != null && !UserProfile.validPhoto(photo)) throw new SQLException("Invalid photo");
+        try (Connection db = DatabaseConnection.seConnecter()) {
+            if (db == null) throw new SQLException("Profile database unavailable");
+            try (var update = db.prepareStatement("UPDATE utilisateur SET photo_profil=? WHERE id=?")) {
+                update.setString(1, photo);
+                update.setInt(2, userId);
+                if (update.executeUpdate() != 1) throw new SQLException("Account unavailable");
+            }
         }
     }
 
@@ -196,7 +255,8 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
     @Override
     public Utilisateur rechercherParEmail(String email) {
         String sql = "SELECT id, nom, email, motdepasse, statut, telephone, photo_profil "
-                + "FROM utilisateur WHERE email = ?";
+                + "FROM utilisateur WHERE email = ? COLLATE NOCASE "
+                + "ORDER BY email = ?1 DESC LIMIT 1";
         Utilisateur u = null;
 
         try (Connection con = DatabaseConnection.seConnecter()) {
@@ -232,7 +292,8 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
             return null;
         }
         String sql = "SELECT id, nom, email, motdepasse, statut, telephone, photo_profil "
-                + "FROM utilisateur WHERE telephone = ?";
+                + "FROM utilisateur WHERE ltrim(telephone, '+') = ltrim(?1, '+') "
+                + "ORDER BY telephone = ?1 DESC LIMIT 1";
         try (Connection con = DatabaseConnection.seConnecter()) {
             if (con == null) return null;
             try (PreparedStatement ps = con.prepareStatement(sql)) {
@@ -304,6 +365,14 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
 
     @Override
     public boolean ajouterContact(int utilisateurId, int contactId) throws SQLException {
+        return insertContact(utilisateurId, contactId, false);
+    }
+
+    public boolean addMutualContact(int utilisateurId, int contactId) throws SQLException {
+        return insertContact(utilisateurId, contactId, true);
+    }
+
+    private boolean insertContact(int utilisateurId, int contactId, boolean mutual) throws SQLException {
         if (utilisateurId <= 0 || contactId <= 0 || utilisateurId == contactId) {
             throw new SQLException("Invalid contact relationship.");
         }
@@ -314,7 +383,7 @@ public class UtilisateurDAOImpl implements IUtilisateurDAO {
             try (PreparedStatement ps = con.prepareStatement(
                     "INSERT OR IGNORE INTO contact "
                             + "(utilisateur_id, contact_id, date_ajout) "
-                            + "VALUES (?, ?, ?)")) {
+                            + "VALUES (?, ?, ?)" + (mutual ? ", (?2, ?1, ?3)" : ""))) {
                 ps.setInt(1, utilisateurId);
                 ps.setInt(2, contactId);
                 ps.setString(3, java.time.LocalDateTime.now().toString());

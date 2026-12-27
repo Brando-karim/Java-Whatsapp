@@ -21,7 +21,7 @@ if errorlevel 1 (
 )
 
 echo Demarrage du client JavaFX vers %SERVER_HOST%:%SERVER_PORT%...
-mvn -q exec:java ^
+mvn -q compile exec:java ^
     -Dexec.mainClass=com.whatsapp.ui.UiLauncher ^
     -Dwhatsapp.server.host=%SERVER_HOST% ^
     -Dwhatsapp.server.port=%SERVER_PORT%

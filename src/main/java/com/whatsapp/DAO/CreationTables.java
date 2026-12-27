@@ -47,6 +47,25 @@ public class CreationTables {
                                                 + "telephone TEXT UNIQUE, "
                                                 + "photo_profil TEXT)");
                                 migrateUtilisateurTable(c, st);
+                                ensureColumn(st, "utilisateur", "password_version",
+                                                "INTEGER NOT NULL DEFAULT 0");
+                                Passwords.migrate(c);
+                                st.execute("""
+                                        CREATE TRIGGER IF NOT EXISTS unique_registration_email
+                                        BEFORE INSERT ON utilisateur
+                                        WHEN EXISTS (SELECT 1 FROM utilisateur
+                                                     WHERE email = NEW.email COLLATE NOCASE)
+                                        BEGIN SELECT RAISE(ABORT, 'duplicate email'); END
+                                        """);
+
+                                st.execute("""
+                                        CREATE TRIGGER IF NOT EXISTS unique_registration_phone
+                                        BEFORE INSERT ON utilisateur
+                                        WHEN NEW.telephone IS NOT NULL AND EXISTS (
+                                            SELECT 1 FROM utilisateur
+                                            WHERE ltrim(telephone, '+') = ltrim(NEW.telephone, '+'))
+                                        BEGIN SELECT RAISE(ABORT, 'duplicate phone'); END
+                                        """);
 
                                 st.execute("CREATE TABLE IF NOT EXISTS conversation ("
                                                 + "id INTEGER PRIMARY KEY AUTOINCREMENT, "

@@ -2,6 +2,7 @@ package com.whatsapp.ui.core;
 
 import com.whatsapp.model.AuthenticatedUser;
 import com.whatsapp.model.GroupInfo;
+import com.whatsapp.model.UserProfile;
 
 import java.io.IOException;
 import java.util.List;
@@ -49,13 +50,42 @@ public interface ChatBackend extends AutoCloseable {
                         "Email ou mot de passe incorrect.");
     }
 
+    default LoginResult register(String name, String email, String phone, String password)
+            throws IOException {
+        throw new IOException("Registration unavailable");
+    }
+
+    default String callToken() { return null; }
+
     String getCurrentUserName();
 
     default AuthenticatedUser getAuthenticatedUser() {
         return null;
     }
 
+    default CompletionStage<UserProfile> getProfile() {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
+
+    /** A null thumbnail removes the current photo. */
+    default CompletionStage<UserProfile> updatePhoto(String thumbnail) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
+
     List<ContactItem> getContacts() throws IOException;
+
+    default List<ContactItem> savedContacts() throws IOException { return getContacts(); }
+
+    /** Subscribe for this session. A null photo means display initials. */
+    default void watchAvatar(int userId) {}
+    default void onAvatarChanged(java.util.function.BiConsumer<Integer, String> listener) {}
+
+    default void onContactAdded(Consumer<ContactItem> listener) {}
+    default void onGroupAdded(Consumer<GroupInfo> listener) {}
+
+    default CompletionStage<List<ChatMessage>> groupChat(int groupId, String text) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
 
     default CompletionStage<ContactItem> addContact(int contactId) {
         return CompletableFuture.failedFuture(
