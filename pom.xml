@@ -9,7 +9,7 @@
     <artifactId>whatsapp-desktop</artifactId>
     <version>1.0-SNAPSHOT</version>
 
-    <name>WhatsApp Desktop Application</name>
+    <name>LOQUI</name>
     <description>Java Client-Server Messaging Application</description>
 
     <properties>
@@ -32,6 +32,12 @@
             <groupId>org.openjfx</groupId>
             <artifactId>javafx-fxml</artifactId>
             <version>${javafx.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>com.github.sarxos</groupId>
+            <artifactId>webcam-capture</artifactId>
+            <version>0.3.12</version>
         </dependency>
 
         <!-- SQLite Database -->
@@ -60,8 +66,7 @@
 
     <build>
 
-        <!-- Source directory -->
-        <sourceDirectory>src</sourceDirectory>
+      
 
         <plugins>
 
@@ -82,13 +87,20 @@
                 <version>3.6.1</version>
             </plugin>
 
+            <!-- Server and console client launcher -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.6.3</version>
+            </plugin>
+
             <!-- JavaFX Launcher -->
             <plugin>
                 <groupId>org.openjfx</groupId>
                 <artifactId>javafx-maven-plugin</artifactId>
                 <version>0.0.8</version>
                 <configuration>
-                    <mainClass>com.whatsapp.App</mainClass>
+                    <mainClass>com.whatsapp.ui.UiLauncher</mainClass>
                 </configuration>
             </plugin>
 

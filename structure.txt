@@ -1,0 +1,128 @@
+Structure du dossier pour le volume Windows
+Le numéro de série du volume est DC9D-B329
+C:.
+¦   .gitignore
+¦   pom.xml
+¦   README.md
+¦   structure.txt
+¦   
++---.idea
+¦       encodings.xml
+¦       vcs.xml
+¦       workspace.xml
+¦       
++---src
+¦   +---main
+¦   ¦   +---java
+¦   ¦   ¦   +---com
+¦   ¦   ¦       +---whatsapp
+¦   ¦   ¦           ¦   App.java
+¦   ¦   ¦           ¦   
+¦   ¦   ¦           +---call
+¦   ¦   ¦           ¦       Call.java
+¦   ¦   ¦           ¦       CallListener.java
+¦   ¦   ¦           ¦       CallManager.java
+¦   ¦   ¦           ¦       CallServer.java
+¦   ¦   ¦           ¦       CallSignal.java
+¦   ¦   ¦           ¦       CallStatus.java
+¦   ¦   ¦           ¦       CallType.java
+¦   ¦   ¦           ¦       
+¦   ¦   ¦           +---DAO
+¦   ¦   ¦           ¦       ConversationDAOImpl.java
+¦   ¦   ¦           ¦       CreationTables.java
+¦   ¦   ¦           ¦       DatabaseConnection.java
+¦   ¦   ¦           ¦       FichierDAOImpl.java
+¦   ¦   ¦           ¦       GroupeDAOImpl.java
+¦   ¦   ¦           ¦       IAppelDAO.java
+¦   ¦   ¦           ¦       IConversationDAO.java
+¦   ¦   ¦           ¦       IFichierDAO.java
+¦   ¦   ¦           ¦       IGroupeDAO.java
+¦   ¦   ¦           ¦       IMessageDAO.java
+¦   ¦   ¦           ¦       IParticipantDAO.java
+¦   ¦   ¦           ¦       IReunionDAO.java
+¦   ¦   ¦           ¦       IUtilisateurDAO.java
+¦   ¦   ¦           ¦       MessageDAOImpl.java
+¦   ¦   ¦           ¦       ParticipantDAOImpl.java
+¦   ¦   ¦           ¦       UtilisateurDAOImpl.java
+¦   ¦   ¦           ¦       
+¦   ¦   ¦           +---database
+¦   ¦   ¦           ¦       .gitkeep
+¦   ¦   ¦           ¦       
+¦   ¦   ¦           +---media
+¦   ¦   ¦           ¦       .gitkeep
+¦   ¦   ¦           ¦       AudioHandler.java
+¦   ¦   ¦           ¦       MediaPacket.java
+¦   ¦   ¦           ¦       ParticipantStreamManager.java
+¦   ¦   ¦           ¦       VideoHandler.java
+¦   ¦   ¦           ¦       
+¦   ¦   ¦           +---meeting
+¦   ¦   ¦           ¦       Meeting.java
+¦   ¦   ¦           ¦       MeetingParticipant.java
+¦   ¦   ¦           ¦       
+¦   ¦   ¦           +---model
+¦   ¦   ¦           ¦       Conversation.java
+¦   ¦   ¦           ¦       ConversationPrivee.java
+¦   ¦   ¦           ¦       Fichier.java
+¦   ¦   ¦           ¦       Groupe.java
+¦   ¦   ¦           ¦       Message.java
+¦   ¦   ¦           ¦       MessageNormal.java
+¦   ¦   ¦           ¦       MessageVocal.java
+¦   ¦   ¦           ¦       Participant.java
+¦   ¦   ¦           ¦       StatutAppel.java
+¦   ¦   ¦           ¦       StatutUtilisateur.java
+¦   ¦   ¦           ¦       Utilisateur.java
+¦   ¦   ¦           ¦       
+¦   ¦   ¦           +---server
+¦   ¦   ¦           ¦       Client.java
+¦   ¦   ¦           ¦       ClientHandler.java
+¦   ¦   ¦           ¦       ClientManager.java
+¦   ¦   ¦           ¦       Server.java
+¦   ¦   ¦           ¦       
+¦   ¦   ¦           +---service
+¦   ¦   ¦           ¦       .gitkeep
+¦   ¦   ¦           ¦       
+¦   ¦   ¦           +---ui
+¦   ¦   ¦               ¦   .gitkeep
+¦   ¦   ¦               ¦   
+¦   ¦   ¦               +---call
+¦   ¦   ¦                       CallController.java
+¦   ¦   ¦                       CallDemoApp.java
+¦   ¦   ¦                       CallDemoLauncher.java
+¦   ¦   ¦                       CallWindow.java
+¦   ¦   ¦                       IncomingCallDialog.java
+¦   ¦   ¦                       MeetingWindow.java
+¦   ¦   ¦                       
+¦   ¦   +---resources
+¦   ¦       +---css
+¦   ¦       ¦       .gitkeep
+¦   ¦       ¦       
+¦   ¦       +---fxml
+¦   ¦       ¦       .gitkeep
+¦   ¦       ¦       
+¦   ¦       +---images
+¦   ¦               .gitkeep
+¦   ¦               
+¦   +---test
+¦       +---java
+¦           ¦   .gitkeep
+¦           ¦   
+¦           +---com
+¦               +---whatsapp
+¦                   ¦   TestConnexion.java
+¦                   ¦   
+¦                   +---call
+¦                           CallServerTest.java
+¦                           
++---target
+    +---classes
+    ¦   +---main
+    ¦       +---java
+    ¦           +---com
+    ¦               +---whatsapp
+    ¦                   +---server
+    ¦                           Client.class
+    ¦                           ClientHandler.class
+    ¦                           ClientManager.class
+    ¦                           Server.class
+    ¦                           
+    +---test-classes

@@ -1,0 +1,12 @@
+# Maven
+target/
+
+# Java
+*.class
+
+# IntelliJ
+.idea/target/
+*.class
+*.db
+.idea/
+*.iml
